@@ -21,19 +21,29 @@
   <script>
     (function() {
       try {
-        if (localStorage.getItem('pondosync_perf_mode') === 'true') {
+        var saved = localStorage.getItem('pondosync_perf_mode');
+        var isMobile = (window.matchMedia && window.matchMedia('(max-width: 768px)').matches) || window.innerWidth <= 768;
+        var prefersReduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        if (isMobile || saved === 'true' || (saved === null && prefersReduced)) {
           document.documentElement.classList.add('performance-mode');
         }
       } catch(e) {}
     })();
   </script>
-  <script src="js/performance-manager.js"></script>
+  <script src="js/performance-manager.js?v=2.1"></script>
   <link rel="preconnect" href="https://budgetbukas-api.onrender.com" crossorigin>
   <link rel="dns-prefetch" href="https://budgetbukas-api.onrender.com">
   <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
   <link rel="dns-prefetch" href="https://cdn.jsdelivr.net">
-  <link rel="modulepreload" href="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js">
-  <link rel="preload" href="assets/3d%20models/JPCS%20logo.glb" as="fetch" crossorigin>
+  <link rel="preload" href="assets/3d%20models/JPCS%20logo.glb" as="fetch" crossorigin media="(min-width: 769px)">
+  <script>
+    if (window.matchMedia ? !window.matchMedia('(max-width: 768px)').matches : window.innerWidth > 768) {
+      var l = document.createElement('link');
+      l.rel = 'modulepreload';
+      l.href = 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js';
+      document.head.appendChild(l);
+    }
+  </script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Outfit:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -50,9 +60,9 @@
     }
   </script>
   <link rel="stylesheet" href="css/variables.css">
-  <link rel="stylesheet" href="css/base.css">
-  <link rel="stylesheet" href="css/animations.css">
-  <link rel="stylesheet" href="css/landing.css?v=2.2">
+  <link rel="stylesheet" href="css/base.css?v=2.1">
+  <link rel="stylesheet" href="css/animations.css?v=2.1">
+  <link rel="stylesheet" href="css/landing.css?v=2.3">
   <style>
     .login-wrapper {
       min-height: 100vh;
@@ -370,6 +380,7 @@
     }
 
     @media (max-width: 768px) {
+      .login-3d-container { display: none !important; }
       .login-container { flex-direction: column; min-height: auto; }
       .login-brand { padding: var(--space-xl); }
       .login-brand h1 { font-size: 1.6rem; }
@@ -385,7 +396,7 @@
   <!-- Loading Screen Overlay removed for modern skeleton/progressive load system -->
 
   <div class="login-wrapper" id="login-wrapper">
-    <!-- Performance Mode Toggle for Login & Landing -->
+    <!-- Performance Mode Toggle for Desktop Login & Landing -->
     <div class="login-perf-wrapper">
       <button type="button" class="topbar-action-btn perf-toggle-btn" id="perf-toggle-btn" role="switch" aria-checked="false" aria-label="Performance Mode">
         <i data-lucide="gauge" class="perf-toggle-icon"></i>
@@ -769,7 +780,7 @@
   </script>
 
   <!-- 3D Background Logo Script -->
-  <script type="module" src="js/login-3d.js?v=2.5"></script>
+  <script type="module" src="js/login-3d.js?v=2.6"></script>
 
   <!-- Dust Particle Physics System -->
   <script src="js/dust-particles.js"></script>

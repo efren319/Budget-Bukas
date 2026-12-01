@@ -28,10 +28,12 @@ button.glass-card,
   cursor: pointer;
 }
 
-.glass-card:hover {
-  backdrop-filter: var(--glass-blur);
-  -webkit-backdrop-filter: var(--glass-blur);
-  transform: translateY(-2px);
+@media (hover: hover) and (pointer: fine) {
+  .glass-card:hover {
+    backdrop-filter: var(--glass-blur);
+    -webkit-backdrop-filter: var(--glass-blur);
+    transform: translateY(-2px);
+  }
 }
 
 /* Proximity Border Highlight */

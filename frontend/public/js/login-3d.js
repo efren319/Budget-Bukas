@@ -8,21 +8,60 @@
  *   the login card, sleeping cleanly when the cursor settles.
  */
 
-import * as THREE from 'three';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
-import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
-
 (function () {
   'use strict';
+
+  const MOBILE_BP = 768;
+  const isMobileViewport = () => window.matchMedia
+    ? window.matchMedia(`(max-width: ${MOBILE_BP}px)`).matches
+    : (window.innerWidth || document.documentElement.clientWidth || 1024) <= MOBILE_BP;
 
   const canvas = document.getElementById('login-3d-canvas');
   if (!canvas) {
     window.dispatchEvent(new Event('3d-models-loaded'));
     return;
   }
+
+  let initialized = false;
+  let booting = false;
+  let pauseLoopRef = null;
+  let resumeLoopRef = null;
+
+  async function initScene() {
+    if (initialized || booting || isMobileViewport()) return;
+    booting = true;
+    try {
+      const [
+        THREE,
+        { GLTFLoader },
+        { EffectComposer },
+        { RenderPass },
+        { UnrealBloomPass },
+        { OutputPass }
+      ] = await Promise.all([
+        import('three'),
+        import('three/addons/loaders/GLTFLoader.js'),
+        import('three/addons/postprocessing/EffectComposer.js'),
+        import('three/addons/postprocessing/RenderPass.js'),
+        import('three/addons/postprocessing/UnrealBloomPass.js'),
+        import('three/addons/postprocessing/OutputPass.js')
+      ]);
+
+      if (isMobileViewport()) {
+        booting = false;
+        return;
+      }
+      initialized = true;
+      booting = false;
+      startLogin3D(THREE, GLTFLoader, EffectComposer, RenderPass, UnrealBloomPass, OutputPass);
+    } catch (err) {
+      booting = false;
+      console.warn('[login-3d] Failed to load 3D scene:', err);
+      window.dispatchEvent(new Event('3d-models-loaded'));
+    }
+  }
+
+  function startLogin3D(THREE, GLTFLoader, EffectComposer, RenderPass, UnrealBloomPass, OutputPass) {
 
   const container = canvas.parentElement || document.body;
 
@@ -205,7 +244,8 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
   let loginXOffset = 4.8;
 
   const loader = new GLTFLoader();
-  const isInitialLogin = window.location.hash === '#login';
+  const isInitialLogin = window.location.hash === '#login' ||
+    Boolean(document.getElementById('login-wrapper')?.classList.contains('is-login-view'));
 
   function setupModelMaterials(model) {
     model.traverse((child) => {
@@ -330,6 +370,7 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
      RESPONSIVE POSITIONING & SIZING
      ======================================================== */
   function updateDimensions() {
+    if (isMobileViewport() || !container.clientWidth) return;
     const w = Math.max(1, container.clientWidth || window.innerWidth);
     const h = Math.max(1, container.clientHeight || window.innerHeight);
 
@@ -679,5 +720,40 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 
   window.addEventListener('pagehide', disposeScene, { once: true });
 
-  rafId = requestAnimationFrame(animate);
+  pauseLoopRef = () => {
+    if (rafId !== null) {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+  };
+
+  resumeLoopRef = () => {
+    if (rafId === null && !isMobileViewport()) {
+      prevTickAt = 0;
+      sceneDirty = true;
+      updateDimensions();
+      rafId = requestAnimationFrame(animate);
+    }
+  };
+
+  if (!isMobileViewport()) {
+    rafId = requestAnimationFrame(animate);
+  }
+  } // end startLogin3D
+
+  if (isMobileViewport()) {
+    window.dispatchEvent(new Event('3d-models-loaded'));
+  } else {
+    initScene();
+  }
+
+  window.addEventListener('resize', () => {
+    if (isMobileViewport()) {
+      if (pauseLoopRef) pauseLoopRef();
+    } else if (!initialized) {
+      initScene();
+    } else if (resumeLoopRef) {
+      resumeLoopRef();
+    }
+  }, { passive: true });
 })();

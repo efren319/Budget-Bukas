@@ -175,8 +175,10 @@ html.adaptive-low-gpu .landing-ambient-glow::before {
   transition: transform 0.25s ease;
 }
 
-.landing-badge-img:hover {
-  transform: scale(1.08);
+@media (hover: hover) and (pointer: fine) {
+  .landing-badge-img:hover {
+    transform: scale(1.08);
+  }
 }
 
 /* Brand Eyebrow Tag */
@@ -250,12 +252,14 @@ html.adaptive-low-gpu .landing-ambient-glow::before {
   user-select: none;
 }
 
-.btn-get-started:hover {
-  transform: translateY(-2px) scale(1.02);
-  box-shadow: 0 10px 32px rgba(212, 175, 55, 0.45),
-              0 3px 8px rgba(0, 0, 0, 0.5),
-              inset 0 1px 1px rgba(255, 255, 255, 0.55);
-  filter: brightness(1.05);
+@media (hover: hover) and (pointer: fine) {
+  .btn-get-started:hover {
+    transform: translateY(-2px) scale(1.02);
+    box-shadow: 0 10px 32px rgba(212, 175, 55, 0.45),
+                0 3px 8px rgba(0, 0, 0, 0.5),
+                inset 0 1px 1px rgba(255, 255, 255, 0.55);
+    filter: brightness(1.05);
+  }
 }
 
 .btn-get-started:active {
@@ -266,8 +270,10 @@ html.adaptive-low-gpu .landing-ambient-glow::before {
   transition: transform 0.25s ease;
 }
 
-.btn-get-started:hover svg {
-  transform: translateX(4px);
+@media (hover: hover) and (pointer: fine) {
+  .btn-get-started:hover svg {
+    transform: translateX(4px);
+  }
 }
 
 /* ── Login Card Reveal Transition ── */
@@ -356,10 +362,12 @@ html.performance-mode .landing-screen {
   pointer-events: auto;
 }
 
-.login-back-btn:hover {
-  opacity: 1;
-  color: #FFFFFF;
-  transform: translateX(-5px);
+@media (hover: hover) and (pointer: fine) {
+  .login-back-btn:hover {
+    opacity: 1;
+    color: #FFFFFF;
+    transform: translateX(-5px);
+  }
 }
 
 .login-back-btn:active {
@@ -386,7 +394,7 @@ html.performance-mode .landing-screen {
   }
   .landing-hero {
     padding: 0 16px;
-    margin-top: -8vh;
+    margin-top: 0;
   }
   .landing-title {
     font-size: 2.1rem;
@@ -404,6 +412,26 @@ html.performance-mode .landing-screen {
     left: 16px;
     padding: 6px 14px;
     font-size: 0.8rem;
+  }
+}
+
+@media (hover: none), (pointer: coarse), (max-width: 768px) {
+  .landing-badge-img,
+  .btn-get-started,
+  .login-back-btn {
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .landing-badge-img:hover,
+  .btn-get-started:hover,
+  .btn-get-started:hover svg,
+  .login-back-btn:hover {
+    transform: none !important;
+    filter: none !important;
+  }
+
+  .btn-get-started:active {
+    opacity: 0.9;
   }
 }
 

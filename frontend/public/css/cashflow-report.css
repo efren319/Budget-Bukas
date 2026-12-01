@@ -1,0 +1,1106 @@
+/* ============================================
+   PondoSync — Cash Flow Report Generator & Tiptap Editor Styles
+   Clean 2-Stage Dark/Gold Workspace + Centered 8.5" x 13" White Folio Sheet
+   ============================================ */
+
+/* Access Denied Fallback Panel */
+.cf-access-denied-card {
+  max-width: 540px;
+  margin: 48px auto;
+}
+
+.cf-access-denied-body {
+  padding: 40px 28px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+}
+
+.cf-access-denied-icon {
+  width: 64px;
+  height: 64px;
+  border-radius: 50%;
+  background: rgba(255, 59, 92, 0.12);
+  border: 1px solid rgba(255, 59, 92, 0.35);
+  color: var(--danger);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.cf-access-denied-icon svg {
+  width: 30px;
+  height: 30px;
+}
+
+.cf-access-denied-body h2 {
+  margin: 0;
+  color: var(--text-primary);
+}
+
+.cf-access-denied-body p {
+  margin: 0 0 8px;
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+
+/* Main Page Header & 2-Step Switcher */
+.cf-page-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: var(--space-md);
+  margin-bottom: var(--space-lg);
+}
+
+.cf-stage-stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px;
+  background: rgba(13, 9, 4, 0.72);
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+  flex-wrap: wrap;
+}
+
+.cf-stage-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 14px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 0.84rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.2s ease, color 0.2s ease, border-color 0.2s ease;
+}
+
+.cf-stage-tab:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.cf-stage-tab.active {
+  background: rgba(212, 175, 55, 0.14);
+  border-color: rgba(212, 175, 55, 0.38);
+  color: var(--gold-light);
+}
+
+.cf-stage-num {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.72rem;
+  font-weight: 700;
+  background: rgba(255, 255, 255, 0.08);
+  color: inherit;
+}
+
+.cf-stage-tab.active .cf-stage-num {
+  background: var(--gold);
+  color: #110d08;
+}
+
+.cf-stage-panel {
+  display: none;
+}
+
+.cf-stage-panel.active {
+  display: block;
+}
+
+/* ============================================
+   STAGE 1: CLEAN SETUP + TRANSACTION PICKER + SAVED REPORTS
+   ============================================ */
+.cf-stage1-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-lg);
+}
+
+.cf-config-card {
+  background: rgba(13, 9, 4, 0.72);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-lg);
+  padding: 20px 22px;
+  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.38);
+}
+
+.cf-card-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 16px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.cf-card-heading h3 {
+  margin: 0;
+  font-size: 1rem;
+  font-family: var(--font-display);
+  color: var(--gold-light);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.cf-card-heading h3 svg {
+  width: 17px;
+  height: 17px;
+  color: var(--gold);
+}
+
+.cf-setup-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
+  gap: 24px;
+  align-items: start;
+}
+
+.cf-setup-col-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 12px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.7px;
+  color: var(--text-secondary);
+}
+
+.cf-form-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+/* Compact 4 Inline Toggles */
+.cf-toggles-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.cf-toggle-pill {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--border-color);
+  background: rgba(255, 255, 255, 0.025);
+  color: var(--text-primary);
+  font-size: 0.82rem;
+  font-weight: 500;
+  cursor: pointer;
+  user-select: none;
+  transition: border-color 0.2s ease, background 0.2s ease;
+}
+
+.cf-toggle-pill:hover {
+  border-color: rgba(212, 175, 55, 0.3);
+}
+
+.cf-toggle-pill input[type="checkbox"] {
+  accent-color: var(--gold);
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+}
+
+.cf-reconciliation-box {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px dashed rgba(212, 175, 55, 0.28);
+  background: rgba(212, 175, 55, 0.04);
+}
+
+.cf-reconciliation-note {
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+  margin: 0 0 10px;
+  line-height: 1.4;
+}
+
+/* Compact Signatories Grid */
+.cf-signatory-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.cf-signatory-group {
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-color);
+  background: rgba(255, 255, 255, 0.02);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.cf-signatory-group input[type="text"] {
+  width: 100%;
+  padding: 9px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-color);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font-family: var(--font-primary);
+  font-size: 0.83rem;
+  outline: none;
+  box-sizing: border-box;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.cf-signatory-group input[type="text"]:focus {
+  border-color: var(--gold);
+  box-shadow: var(--shadow-glow);
+}
+
+.cf-signatory-group input[type="text"]::placeholder {
+  color: var(--text-muted);
+}
+
+.cf-signatory-label {
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--gold-light);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+/* Transaction Picker Card */
+.cf-picker-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.cf-picker-search {
+  flex: 1 1 220px;
+  position: relative;
+  min-width: 0;
+}
+
+.cf-picker-search input {
+  width: 100%;
+  padding: 9px 12px 9px 34px;
+  border-radius: 9px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font-size: 0.84rem;
+  box-sizing: border-box;
+  outline: none;
+}
+
+.cf-picker-search input:focus {
+  border-color: var(--gold);
+}
+
+.cf-picker-search svg {
+  position: absolute;
+  left: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 15px;
+  height: 15px;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+.cf-type-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border-color);
+  border-radius: 9px;
+}
+
+.cf-type-pill {
+  padding: 6px 12px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.cf-type-pill.active {
+  background: rgba(212, 175, 55, 0.18);
+  color: var(--gold-light);
+}
+
+.cf-picker-filter-select {
+  flex: 0 1 240px;
+  min-width: 170px;
+  padding: 9px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font-size: 0.83rem;
+}
+
+.cf-picker-bulk-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.cf-picker-table-wrap {
+  max-height: 360px;
+  overflow: auto;
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  background: rgba(8, 6, 3, 0.55);
+  -webkit-overflow-scrolling: touch;
+}
+
+.cf-picker-table {
+  width: 100%;
+  min-width: 640px;
+  border-collapse: collapse;
+  font-size: 0.83rem;
+}
+
+.cf-picker-table th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: #140f09;
+  text-align: left;
+  padding: 10px 12px;
+  color: var(--text-secondary);
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.6px;
+  border-bottom: 1px solid var(--border-color);
+}
+
+.cf-picker-table td {
+  padding: 10px 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+  color: var(--text-primary);
+  vertical-align: middle;
+}
+
+.cf-tx-row {
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.cf-tx-row:hover {
+  background: rgba(255, 255, 255, 0.035);
+}
+
+.cf-tx-row.selected {
+  background: rgba(212, 175, 55, 0.09);
+}
+
+.cf-tx-check {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--gold);
+  cursor: pointer;
+}
+
+.cf-tx-type-pill {
+  display: inline-flex;
+  padding: 2px 8px;
+  border-radius: 99px;
+  font-size: 0.7rem;
+  font-weight: 600;
+  text-transform: uppercase;
+}
+
+.cf-tx-type-pill.income {
+  background: rgba(52, 199, 89, 0.14);
+  color: var(--success);
+}
+
+.cf-tx-type-pill.expense {
+  background: rgba(255, 59, 92, 0.14);
+  color: var(--danger);
+}
+
+.cf-selection-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 6px 12px;
+  border-radius: 99px;
+  border: 1px solid rgba(212, 175, 55, 0.28);
+  background: rgba(212, 175, 55, 0.07);
+  font-size: 0.79rem;
+  color: var(--text-secondary);
+}
+
+.cf-selection-summary strong {
+  color: var(--gold-light);
+}
+
+.cf-config-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 14px;
+}
+
+.cf-generate-btn {
+  min-height: 44px;
+  padding: 10px 24px;
+  font-size: 0.92rem;
+  font-weight: 600;
+}
+
+/* Saved Reports History */
+.cf-history-card {
+  background: rgba(13, 9, 4, 0.72);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-lg);
+  padding: 20px 22px;
+}
+
+.cf-history-table-wrap {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.cf-history-table {
+  width: 100%;
+  min-width: 680px;
+  border-collapse: collapse;
+  font-size: 0.84rem;
+}
+
+.cf-history-table th {
+  text-align: left;
+  padding: 10px 12px;
+  color: var(--text-secondary);
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.6px;
+  border-bottom: 1px solid var(--border-color);
+}
+
+.cf-history-table td {
+  padding: 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+  color: var(--text-primary);
+  vertical-align: middle;
+}
+
+.cf-status-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: var(--radius-pill);
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-transform: uppercase;
+}
+
+.cf-status-badge.draft {
+  background: rgba(255, 184, 0, 0.14);
+  color: #ffcc4d;
+  border: 1px solid rgba(255, 184, 0, 0.3);
+}
+
+.cf-status-badge.final {
+  background: rgba(52, 199, 89, 0.14);
+  color: var(--success);
+  border: 1px solid rgba(52, 199, 89, 0.3);
+}
+
+.cf-history-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.cf-history-cards {
+  display: none;
+}
+
+/* ============================================
+   STAGE 2: CENTERED DOCUMENT WORKSPACE & EXPORT
+   ============================================ */
+.cf-editor-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.cf-editor-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 12px 16px;
+  background: rgba(13, 9, 4, 0.86);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+}
+
+.cf-editor-topbar-left {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  flex: 1 1 280px;
+  min-width: 0;
+}
+
+.cf-doc-title-input {
+  flex: 1 1 220px;
+  min-width: 0;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  padding: 8px 12px;
+  color: var(--text-primary);
+  font-weight: 600;
+  font-size: 0.9rem;
+}
+
+.cf-doc-title-input:focus {
+  outline: none;
+  border-color: var(--gold);
+}
+
+.cf-editor-topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.cf-dirty-indicator {
+  font-size: 0.74rem;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.cf-dirty-indicator.unsaved {
+  color: #ffcc4d;
+}
+
+/* Formatting Ribbon */
+.cf-format-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 10px 14px;
+  background: rgba(18, 13, 8, 0.9);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  position: relative;
+  z-index: 5;
+}
+
+.cf-tb-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding-right: 8px;
+  margin-right: 4px;
+  border-right: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.cf-tb-group:last-child {
+  border-right: none;
+  padding-right: 0;
+  margin-right: 0;
+}
+
+.cf-tb-btn {
+  height: 32px;
+  min-width: 32px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text-secondary);
+  font-size: 0.78rem;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  cursor: pointer;
+}
+
+.cf-tb-btn:hover:not(:disabled) {
+  border-color: var(--gold-muted);
+  color: var(--gold-light);
+  background: rgba(212, 175, 55, 0.08);
+}
+
+.cf-tb-btn.is-active {
+  background: rgba(212, 175, 55, 0.22);
+  border-color: var(--gold);
+  color: var(--gold-light);
+}
+
+.cf-tb-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.cf-tb-btn svg {
+  width: 15px;
+  height: 15px;
+}
+
+.cf-tb-select {
+  height: 32px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: #19130d;
+  color: var(--text-primary);
+  font-size: 0.78rem;
+  cursor: pointer;
+}
+
+/* ============================================
+   CENTERED FOLIO DOCUMENT SHEET
+   ============================================ */
+.cf-canvas-column {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.cf-page-nav-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 14px;
+  background: rgba(13, 9, 4, 0.7);
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+}
+
+.cf-page-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.cf-page-pill {
+  min-width: 28px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-color);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-secondary);
+  font-size: 0.74rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.cf-page-pill.active {
+  background: var(--gold);
+  border-color: var(--gold);
+  color: #110d08;
+}
+
+.cf-doc-viewport {
+  background: #1c1814;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-lg);
+  padding: 24px 16px;
+  display: flex;
+  justify-content: center;
+  overflow-x: auto;
+  max-height: 78vh;
+  overflow-y: auto;
+}
+
+/* Official White 8.5in Folio Page Paper */
+.cf-doc-sheet {
+  width: 816px;
+  min-width: 816px;
+  min-height: 1248px;
+  background-color: #ffffff !important;
+  color: #000000 !important;
+  box-shadow: 0 20px 55px rgba(0, 0, 0, 0.72);
+  border-radius: 2px;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+}
+
+.cf-template-header-chrome {
+  width: 100%;
+  height: 226px;
+  background-image: url('../assets/images/cashflow-template-bg.png');
+  background-size: 816px 1248px;
+  background-position: top center;
+  background-repeat: no-repeat;
+  pointer-events: none;
+  user-select: none;
+  flex-shrink: 0;
+  border-bottom: 1px dashed rgba(139, 98, 57, 0.25);
+}
+
+.cf-template-footer-chrome {
+  width: 100%;
+  height: 96px;
+  background-image: url('../assets/images/cashflow-template-bg.png');
+  background-size: 816px 1248px;
+  background-position: bottom center;
+  background-repeat: no-repeat;
+  pointer-events: none;
+  user-select: none;
+  flex-shrink: 0;
+  margin-top: auto;
+  border-top: 1px dashed rgba(139, 98, 57, 0.22);
+}
+
+.cf-editor-mount {
+  flex: 1 1 auto;
+  padding: 12px 96px 24px;
+  background: #ffffff !important;
+  color: #000000 !important;
+}
+
+.cf-editor-mount .ProseMirror {
+  outline: none;
+  min-height: 860px;
+  font-family: 'Times New Roman', Times, Georgia, serif;
+  font-size: 11pt;
+  line-height: 1.35;
+  color: #000000 !important;
+  background: #ffffff !important;
+  caret-color: #000000;
+}
+
+.cf-editor-mount .ProseMirror p {
+  margin: 0 0 6pt 0;
+  color: #000000 !important;
+}
+
+.cf-editor-mount .ProseMirror h1,
+.cf-editor-mount .ProseMirror h2,
+.cf-editor-mount .ProseMirror h3 {
+  margin: 10pt 0 6pt;
+  color: #000000 !important;
+  font-family: 'Times New Roman', Times, Georgia, serif;
+}
+
+.cf-editor-mount .ProseMirror ul,
+.cf-editor-mount .ProseMirror ol {
+  margin: 4pt 0 8pt 20pt;
+  padding: 0;
+  color: #000000 !important;
+}
+
+.cf-editor-mount .ProseMirror table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  margin: 4pt 0 10pt;
+  background: #ffffff !important;
+  color: #000000 !important;
+}
+
+.cf-editor-mount .ProseMirror table.cf-table-bordered th,
+.cf-editor-mount .ProseMirror table.cf-table-bordered td,
+.cf-editor-mount .ProseMirror table[data-table-variant="bordered"] th,
+.cf-editor-mount .ProseMirror table[data-table-variant="bordered"] td {
+  border: 1px solid #000000 !important;
+  padding: 4px 8px;
+  vertical-align: middle;
+  color: #000000 !important;
+  background: #ffffff !important;
+}
+
+.cf-editor-mount .ProseMirror table.cf-table-borderless th,
+.cf-editor-mount .ProseMirror table.cf-table-borderless td,
+.cf-editor-mount .ProseMirror table[data-table-variant="borderless"] th,
+.cf-editor-mount .ProseMirror table[data-table-variant="borderless"] td {
+  border: 1px dashed rgba(0, 0, 0, 0.14) !important;
+  padding: 4px 6px;
+  vertical-align: top;
+  color: #000000 !important;
+  background: transparent !important;
+}
+
+.cf-editor-mount .ProseMirror table p {
+  margin: 0 0 2pt 0;
+}
+
+.cf-editor-mount .ProseMirror table p:last-child {
+  margin-bottom: 0;
+}
+
+.cf-editor-mount .ProseMirror td.selectedCell,
+.cf-editor-mount .ProseMirror th.selectedCell {
+  background: rgba(212, 175, 55, 0.22) !important;
+}
+
+.cf-editor-mount .ProseMirror .cf-page-break {
+  margin: 18px 0;
+  border-top: 2px dashed #9a7b4f;
+  position: relative;
+  height: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  user-select: none;
+}
+
+.cf-editor-mount .ProseMirror .cf-page-break-label {
+  background: #f5ebd9;
+  color: #5c3a1b;
+  font-family: var(--font-primary);
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.7px;
+  padding: 2px 10px;
+  border-radius: 99px;
+  border: 1px solid #c9a773;
+}
+
+/* ============================================
+   MOBILE & TABLET RESPONSIVENESS
+   ============================================ */
+@media (max-width: 1020px) {
+  .cf-setup-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 18px;
+  }
+}
+
+@media (max-width: 900px) {
+  .cf-doc-viewport {
+    padding: 12px 8px;
+    justify-content: flex-start;
+  }
+
+  .cf-doc-sheet {
+    min-width: 0;
+    width: 100%;
+    min-height: 760px;
+  }
+
+  .cf-template-header-chrome {
+    height: auto;
+    aspect-ratio: 816 / 226;
+    background-size: 100% auto;
+  }
+
+  .cf-template-footer-chrome {
+    height: auto;
+    aspect-ratio: 816 / 96;
+    background-size: 100% auto;
+  }
+
+  .cf-editor-mount {
+    padding: 12px 20px 20px;
+  }
+}
+
+@media (max-width: 768px) {
+  .cf-form-row,
+  .cf-toggles-row,
+  .cf-signatory-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .cf-picker-filter-select {
+    flex: 1 1 100%;
+  }
+
+  .cf-stage-stepper {
+    width: 100%;
+  }
+
+  .cf-stage-tab {
+    flex: 1 1 auto;
+    justify-content: center;
+    padding: 8px 10px;
+    font-size: 0.78rem;
+  }
+
+  .cf-format-bar {
+    position: static;
+    gap: 5px;
+    padding: 8px 10px;
+  }
+
+  .cf-tb-group {
+    border-right: none;
+    padding-right: 0;
+    margin-right: 2px;
+  }
+
+  .cf-history-table-wrap {
+    display: none;
+  }
+
+  .cf-history-cards {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .cf-history-card-item {
+    padding: 12px 14px;
+    border-radius: 12px;
+    border: 1px solid var(--border-color);
+    background: rgba(255, 255, 255, 0.025);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .cf-editor-mount {
+    padding: 10px 14px 16px;
+  }
+
+  .cf-editor-mount .ProseMirror {
+    font-size: 10pt;
+  }
+
+  .cf-doc-title-input {
+    flex: 1 1 100%;
+    order: 3;
+  }
+}
+
+/* ============================================
+   PRINT STYLESHEET (OFFICIAL 8.5" x 13" FOLIO)
+   ============================================ */
+@media print {
+  @page {
+    size: 8.5in 13in portrait;
+    margin: 2.35in 1in 1in 1in;
+  }
+
+  body,
+  .app-wrapper,
+  .main-content,
+  .content-area {
+    background: #ffffff !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    width: 100% !important;
+    overflow: visible !important;
+  }
+
+  .sidebar,
+  .topbar,
+  .chat-fab,
+  .chat-widget,
+  .cf-page-top,
+  .cf-editor-topbar,
+  .cf-format-bar,
+  .cf-page-nav-bar,
+  #cf-stage-configure,
+  .cf-template-header-chrome,
+  .cf-template-footer-chrome,
+  .cf-editor-mount .ProseMirror .cf-page-break-label {
+    display: none !important;
+  }
+
+  #page-cashflow-report,
+  #cf-stage-edit,
+  .cf-doc-viewport,
+  .cf-doc-sheet {
+    display: block !important;
+    background: transparent !important;
+    border: none !important;
+    box-shadow: none !important;
+    max-height: none !important;
+    overflow: visible !important;
+    width: 100% !important;
+    min-width: 0 !important;
+    min-height: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  .cf-print-fixed-bg {
+    display: block !important;
+    position: fixed !important;
+    top: -2.35in;
+    left: -1in;
+    width: 8.5in;
+    height: 13in;
+    z-index: -1;
+    pointer-events: none;
+  }
+
+  .cf-editor-mount {
+    padding: 0 !important;
+    background: transparent !important;
+  }
+
+  .cf-editor-mount .ProseMirror {
+    background: transparent !important;
+  }
+
+  .cf-editor-mount .ProseMirror .cf-page-break {
+    page-break-before: always;
+    break-before: page;
+    border: none !important;
+    height: 0 !important;
+    margin: 0 !important;
+  }
+
+  .cf-editor-mount .ProseMirror table.cf-table-borderless th,
+  .cf-editor-mount .ProseMirror table.cf-table-borderless td,
+  .cf-editor-mount .ProseMirror table[data-table-variant="borderless"] th,
+  .cf-editor-mount .ProseMirror table[data-table-variant="borderless"] td {
+    border: none !important;
+  }
+}
+
+.cf-print-fixed-bg {
+  display: none;
+}

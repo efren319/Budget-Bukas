@@ -170,8 +170,49 @@ async function loadAdminUsers() {
   }
 }
 
+function buildAdminUserViewModel(user, avatarTimestamp) {
+  const esc = (str) => String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+
+  const statusClass = user.is_active ? 'status-active' : 'status-inactive';
+  const statusText = user.is_active ? 'Active' : 'Inactive';
+  const rowClass = user.is_active ? '' : 'inactive-user-row';
+  const passStatus = user.must_change_password
+    ? '<span class="type-badge status-new" style="margin-left: 6px; font-size: 0.68rem; padding: 2px 6px;" title="Must change password">New</span>'
+    : '';
+
+  const statusActionText = user.is_active ? 'Deactivate User' : 'Activate User';
+  const statusActionClass = user.is_active ? 'btn-deactivate' : 'btn-activate';
+  const statusActionIcon = user.is_active ? 'user-x' : 'user-check';
+  const toggleStatusCall = user.is_active ? `toggleUserStatus(${user.id}, false)` : `toggleUserStatus(${user.id}, true)`;
+  const avatarUrl = `${API_BASE}/auth/avatar/${user.id}?t=${avatarTimestamp}`;
+
+  return {
+    id: user.id,
+    isActive: Boolean(user.is_active),
+    nameHtml: esc(user.name),
+    emailHtml: esc(user.email),
+    positionHtml: esc(user.position || '—'),
+    roleClass: user.role === 'admin' ? 'admin' : 'viewer',
+    roleHtml: esc(user.role),
+    statusClass,
+    statusText,
+    rowClass,
+    passStatus,
+    statusActionText,
+    statusActionClass,
+    statusActionIcon,
+    toggleStatusCall,
+    avatarUrl
+  };
+}
+
 function renderAdminUsers(users = currentUsers) {
   const tbody = document.getElementById('admin-users-tbody');
+  const cardsContainer = document.getElementById('admin-users-cards');
   if (!tbody) return;
 
   tbody.classList.add('content-fade-in');
@@ -229,63 +270,52 @@ function renderAdminUsers(users = currentUsers) {
 
   if (!paginatedUsers || paginatedUsers.length === 0) {
     tbody.innerHTML = '<tr><td colspan="6" class="text-center" style="padding: 40px; color: var(--text-secondary);">No users found</td></tr>';
+    if (cardsContainer) {
+      cardsContainer.innerHTML = '<div class="empty-state" style="padding: 32px 16px;">No users found</div>';
+    }
     renderAdminPagination(0);
     return;
   }
 
-  tbody.innerHTML = paginatedUsers.map(user => {
-    const statusClass = user.is_active ? 'status-active' : 'status-inactive';
-    const statusText = user.is_active ? 'Active' : 'Inactive';
-    
-    // Muted/gray styling class for inactive users
-    const rowClass = user.is_active ? '' : 'inactive-user-row';
-    
-    // For must_change_password display if needed
-    const passStatus = user.must_change_password 
-      ? '<span class="type-badge status-new" style="margin-left: 6px; font-size: 0.68rem; padding: 2px 6px;" title="Must change password">New</span>' 
-      : '';
+  const avatarStamp = Date.now();
+  const models = paginatedUsers.map(u => buildAdminUserViewModel(u, avatarStamp));
 
-    // Action button setup for Kebab dropdown
-    const statusActionText = user.is_active ? 'Deactivate User' : 'Activate User';
-    const statusActionClass = user.is_active ? 'btn-deactivate' : 'btn-activate';
-    const statusActionIcon = user.is_active ? 'user-x' : 'user-check';
-    const toggleStatusCall = user.is_active ? `toggleUserStatus(${user.id}, false)` : `toggleUserStatus(${user.id}, true)`;
-    
-    const deleteBtnHtml = !user.is_active 
-      ? `<button class="btn-deactivate" onclick="deleteUserAccount(${user.id})">
+  tbody.innerHTML = models.map(m => {
+    const deleteBtnHtml = !m.isActive
+      ? `<button class="btn-deactivate" onclick="deleteUserAccount(${m.id})">
            <i data-lucide="trash-2" style="color: var(--danger);"></i> 
            <span style="color: var(--danger);">Delete Account</span>
          </button>`
       : '';
 
     return `
-      <tr class="${rowClass}">
+      <tr class="${m.rowClass}">
         <td>
           <div style="display: flex; align-items: center; gap: 10px;">
             <div class="topbar-avatar" style="width: 32px; height: 32px; font-size: 0.8rem;">
-              <img src="${API_BASE}/auth/avatar/${user.id}?t=${Date.now()}" class="user-avatar-${user.id}" style="width:100%;height:100%;border-radius:50%;object-fit:cover;">
+              <img src="${m.avatarUrl}" class="user-avatar-${m.id}" style="width:100%;height:100%;border-radius:50%;object-fit:cover;">
             </div>
-            <strong>${user.name}</strong>
+            <strong>${m.nameHtml}</strong>
           </div>
         </td>
-        <td>${user.email}</td>
-        <td>${user.position || '—'}</td>
-        <td><span class="type-badge role-${user.role === 'admin' ? 'admin' : 'viewer'}">${user.role}</span>${passStatus}</td>
-        <td><span class="type-badge ${statusClass}">${statusText}</span></td>
+        <td>${m.emailHtml}</td>
+        <td>${m.positionHtml}</td>
+        <td><span class="type-badge role-${m.roleClass}">${m.roleHtml}</span>${m.passStatus}</td>
+        <td><span class="type-badge ${m.statusClass}">${m.statusText}</span></td>
         <td style="text-align: center;">
           <div class="kebab-menu-container">
             <button class="kebab-trigger" title="More Actions">
               <i data-lucide="more-vertical" style="width: 18px; height: 18px;"></i>
             </button>
             <div class="kebab-dropdown">
-              <button onclick="openEditMemberModal(${user.id})">
+              <button onclick="openEditMemberModal(${m.id})">
                 <i data-lucide="edit-2"></i> Edit User
               </button>
-              <button onclick="resetUserPassword(${user.id})">
+              <button onclick="resetUserPassword(${m.id})">
                 <i data-lucide="key"></i> Reset Password
               </button>
-              <button class="${statusActionClass}" onclick="${toggleStatusCall}">
-                <i data-lucide="${statusActionIcon}"></i> ${statusActionText}
+              <button class="${m.statusActionClass}" onclick="${m.toggleStatusCall}">
+                <i data-lucide="${m.statusActionIcon}"></i> ${m.statusActionText}
               </button>
               ${deleteBtnHtml}
             </div>
@@ -294,6 +324,60 @@ function renderAdminUsers(users = currentUsers) {
       </tr>
     `;
   }).join('');
+
+  if (cardsContainer) {
+    cardsContainer.innerHTML = models.map(m => {
+      const mobileToggleLabel = m.isActive ? 'Deactivate' : 'Activate';
+      const mobileDeleteBtn = !m.isActive
+        ? `<button type="button" class="btn btn-sm btn-danger admin-card-action-btn" onclick="deleteUserAccount(${m.id})">
+             <i data-lucide="trash-2"></i> Delete
+           </button>`
+        : '';
+
+      return `
+        <article class="admin-user-card ${m.rowClass}">
+          <div class="admin-user-card-top">
+            <div class="admin-user-card-identity">
+              <div class="topbar-avatar admin-user-card-avatar">
+                <img src="${m.avatarUrl}" class="user-avatar-${m.id}" alt="${m.nameHtml}" style="width:100%;height:100%;border-radius:50%;object-fit:cover;">
+              </div>
+              <div class="admin-user-card-meta">
+                <h4 class="admin-user-card-name">${m.nameHtml}</h4>
+                <p class="admin-user-card-email">${m.emailHtml}</p>
+              </div>
+            </div>
+            <span class="type-badge ${m.statusClass}">${m.statusText}</span>
+          </div>
+
+          <div class="admin-user-card-details">
+            <div class="admin-user-detail-item">
+              <span class="admin-user-detail-label">Position</span>
+              <span class="admin-user-detail-value">${m.positionHtml}</span>
+            </div>
+            <div class="admin-user-detail-item">
+              <span class="admin-user-detail-label">Role</span>
+              <span class="admin-user-detail-badges">
+                <span class="type-badge role-${m.roleClass}">${m.roleHtml}</span>${m.passStatus}
+              </span>
+            </div>
+          </div>
+
+          <div class="admin-user-card-actions">
+            <button type="button" class="btn btn-sm btn-secondary admin-card-action-btn" onclick="openEditMemberModal(${m.id})">
+              <i data-lucide="edit-2"></i> Edit User
+            </button>
+            <button type="button" class="btn btn-sm btn-secondary admin-card-action-btn" onclick="resetUserPassword(${m.id})">
+              <i data-lucide="key"></i> Reset Password
+            </button>
+            <button type="button" class="btn btn-sm btn-secondary admin-card-action-btn ${m.statusActionClass}" onclick="${m.toggleStatusCall}">
+              <i data-lucide="${m.statusActionIcon}"></i> ${mobileToggleLabel}
+            </button>
+            ${mobileDeleteBtn}
+          </div>
+        </article>
+      `;
+    }).join('');
+  }
 
   if (typeof lucide !== 'undefined') lucide.createIcons();
   
@@ -310,28 +394,12 @@ function renderAdminPagination(totalPages) {
     return;
   }
 
-  let html = `
-    <button class="pagination-btn" ${adminCurrentPage === 1 ? 'disabled' : ''} onclick="changeAdminPage(${adminCurrentPage - 1})">
-      <i data-lucide="chevron-left" style="width: 14px; height: 14px;"></i> Previous
-    </button>
-  `;
+  container.innerHTML = buildCompactPaginationHtml({
+    currentPage: adminCurrentPage,
+    totalPages,
+    onPageExpr: 'changeAdminPage(__PAGE__)'
+  });
 
-  for (let i = 1; i <= totalPages; i++) {
-    const isActive = i === adminCurrentPage;
-    html += `
-      <button class="pagination-number ${isActive ? 'active' : ''}" onclick="changeAdminPage(${i})">
-        ${i}
-      </button>
-    `;
-  }
-
-  html += `
-    <button class="pagination-btn" ${adminCurrentPage === totalPages ? 'disabled' : ''} onclick="changeAdminPage(${adminCurrentPage + 1})">
-      Next <i data-lucide="chevron-right" style="width: 14px; height: 14px;"></i>
-    </button>
-  `;
-
-  container.innerHTML = html;
   if (typeof lucide !== 'undefined') lucide.createIcons();
 }
 

@@ -175,8 +175,9 @@ async function getMonthlyReport(month, year) {
   const [sampleTx] = await pool.query(`
     SELECT 
       t.id, t.type::VARCHAR AS type, t.amount, t.date, 
-      i.source, 
-      e.category::VARCHAR AS category, e.description, 
+      i.source,
+      e.category::VARCHAR AS category,
+      COALESCE(i.description, e.description) AS description,
       u.name AS user_name
     FROM transactions t
     LEFT JOIN users u ON u.id = t.user_id
@@ -191,7 +192,7 @@ async function getMonthlyReport(month, year) {
     let cat = t.category;
     let desc = t.description;
     if (t.type === 'income') {
-      const parsed = parseIncomeCategory(t.source);
+      const parsed = parseIncomeCategory(t.source, t.description);
       cat = parsed.category;
       desc = parsed.description;
     }
@@ -202,10 +203,10 @@ async function getMonthlyReport(month, year) {
       amount: parseFloat(t.amount || 0),
       amountFormatted: fmtPHP(t.amount),
       category: cat || (t.type === 'income' ? 'Income' : 'General'),
-      description: desc || (t.type === 'income' ? (t.source || 'General Income') : 'General Expense'),
+      description: desc || 'N/A',
       recordedBy: t.user_name || 'Officer',
       logger: t.user_name || 'Officer',
-      detail: t.type === 'income' ? (t.source || 'Income') : `${cat || 'General'}: ${desc || 'Expense'}`
+      detail: desc ? `${cat || (t.type === 'income' ? 'Income' : 'General')}: ${desc}` : (cat || 'Income')
     };
   });
 
@@ -571,12 +572,12 @@ async function searchEventFinances(eventKeyword) {
   const cleanTerm = eventKeyword.trim();
   const searchPattern = `%${cleanTerm}%`;
 
-  // Search transactions matching keyword
+  // Search transactions matching keyword across expense description, income source/category, and income description
   const [rows] = await pool.query(`
     SELECT 
       t.id, t.type, t.amount, t.date,
-      i.source,
-      e.category, e.description,
+      i.source, i.description AS income_description,
+      e.category, e.description AS expense_description,
       u.name AS user_name
     FROM transactions t
     LEFT JOIN income i ON i.transaction_id = t.id
@@ -585,10 +586,11 @@ async function searchEventFinances(eventKeyword) {
     WHERE (
       e.description ILIKE ? OR 
       i.source ILIKE ? OR 
+      i.description ILIKE ? OR
       (e.category = 'Events' AND (e.description ILIKE ? OR ? ILIKE '%event%'))
     )
     ORDER BY t.date ASC, t.amount DESC
-  `, [searchPattern, searchPattern, searchPattern, cleanTerm]);
+  `, [searchPattern, searchPattern, searchPattern, searchPattern, cleanTerm]);
 
   const matchedRecords = rows || [];
   let totalIncome = 0;
@@ -609,12 +611,15 @@ async function searchEventFinances(eventKeyword) {
 
     if (r.type === 'income') {
       totalIncome += amt;
-      item.source = r.source || 'N/A';
+      const parsed = parseIncomeCategory(r.source, r.income_description);
+      item.category = parsed.category;
+      item.source = parsed.category;
+      item.description = parsed.description || 'N/A';
       incomeItems.push(item);
     } else {
       totalExpenses += amt;
       item.category = r.category || 'N/A';
-      item.description = r.description || 'N/A';
+      item.description = r.expense_description || 'N/A';
       expenseItems.push(item);
     }
   }
@@ -783,7 +788,7 @@ async function getHighestExpenses(limit = 10, month = null, year = null) {
  */
 async function getHighestIncome(limit = 10, month = null, year = null) {
   let sql = `
-    SELECT t.id, t.amount, t.date, i.source, u.name AS user_name
+    SELECT t.id, t.amount, t.date, i.source, i.description, u.name AS user_name
     FROM transactions t
     JOIN income i ON i.transaction_id = t.id
     LEFT JOIN users u ON u.id = t.user_id
@@ -810,7 +815,7 @@ async function getHighestIncome(limit = 10, month = null, year = null) {
     hasData: (rows || []).length > 0,
     filter: month && year ? `${MONTH_DISPLAY[month]} ${year}` : (year ? `Year ${year}` : 'All Time'),
     incomeRecords: (rows || []).map((r, i) => {
-      const parsed = parseIncomeCategory(r.source);
+      const parsed = parseIncomeCategory(r.source, r.description);
       return {
         rank: i + 1,
         id: r.id,
@@ -819,10 +824,92 @@ async function getHighestIncome(limit = 10, month = null, year = null) {
         amountFormatted: fmtPHP(r.amount),
         date: formatDateOnly(r.date),
         category: parsed.category,
-        description: parsed.description,
-        source: r.source || 'N/A',
+        description: parsed.description || 'N/A',
+        source: parsed.category,
         recordedBy: r.user_name || 'Officer',
         logger: r.user_name || 'Officer'
+      };
+    })
+  };
+}
+
+/**
+ * 6c. Income Category / Source Breakdown
+ */
+async function getIncomeAnalysis(categoryName = null, startDate = null, endDate = null) {
+  let sql = `
+    SELECT
+      i.source AS category,
+      COALESCE(SUM(t.amount), 0) AS total_amount,
+      COUNT(t.id) AS transaction_count,
+      COALESCE(AVG(t.amount), 0) AS average_amount,
+      COALESCE(MAX(t.amount), 0) AS max_amount
+    FROM transactions t
+    JOIN income i ON i.transaction_id = t.id
+    WHERE t.type = 'income'
+  `;
+  const params = [];
+
+  if (categoryName) {
+    sql += ' AND i.source ILIKE ?';
+    params.push(`%${categoryName.trim()}%`);
+  }
+  if (startDate) {
+    sql += ' AND t.date >= ?';
+    params.push(startDate);
+  }
+  if (endDate) {
+    sql += ' AND t.date <= ?';
+    params.push(endDate);
+  }
+
+  sql += ' GROUP BY i.source ORDER BY total_amount DESC';
+  const [rows] = await pool.query(sql, params);
+
+  let sampleTransactions = [];
+  if (categoryName && rows && rows.length > 0) {
+    const matchedCategory = rows[0].category;
+    const [txRows] = await pool.query(`
+      SELECT t.id, t.amount, t.date, i.source, i.description, u.name AS user_name
+      FROM transactions t
+      JOIN income i ON i.transaction_id = t.id
+      LEFT JOIN users u ON u.id = t.user_id
+      WHERE t.type = 'income' AND i.source = ?
+      ORDER BY t.date DESC, t.amount DESC LIMIT 30
+    `, [matchedCategory]);
+    sampleTransactions = txRows || [];
+  }
+
+  const totalAllIncome = (rows || []).reduce((acc, r) => acc + parseFloat(r.total_amount || 0), 0);
+
+  return {
+    reportType: 'income_category',
+    categoryName: categoryName || 'All Income Categories',
+    hasData: (rows || []).length > 0,
+    totalIncome: totalAllIncome,
+    totalIncomeFormatted: fmtPHP(totalAllIncome),
+    categories: (rows || []).map(r => ({
+      category: r.category,
+      total: parseFloat(r.total_amount || 0),
+      totalFormatted: fmtPHP(r.total_amount),
+      count: parseInt(r.transaction_count || 0, 10),
+      averageFormatted: fmtPHP(r.average_amount),
+      percentage: totalAllIncome > 0
+        ? ((parseFloat(r.total_amount || 0) / totalAllIncome) * 100).toFixed(1) + '%'
+        : '0.0%'
+    })),
+    topTransactions: sampleTransactions.map(t => {
+      const parsed = parseIncomeCategory(t.source, t.description);
+      return {
+        id: t.id,
+        type: 'income',
+        amount: parseFloat(t.amount || 0),
+        amountFormatted: fmtPHP(t.amount),
+        date: formatDateOnly(t.date),
+        category: parsed.category,
+        description: parsed.description || 'N/A',
+        recordedBy: t.user_name || 'Officer',
+        loggedBy: t.user_name || 'Officer'
       };
     })
   };
@@ -841,9 +928,15 @@ async function getOverallSummary() {
     WHERE t.type='expense' GROUP BY e.category ORDER BY total DESC
   `);
 
+  const [incCatRows] = await pool.query(`
+    SELECT i.source AS category, SUM(t.amount) AS total, COUNT(*) AS count
+    FROM transactions t JOIN income i ON i.transaction_id = t.id
+    WHERE t.type='income' GROUP BY i.source ORDER BY total DESC
+  `);
+
   const [txRows] = await pool.query(`
     SELECT t.type, t.amount, t.date, u.name AS user_name,
-           i.source, e.category, e.description
+           i.source, e.category, COALESCE(i.description, e.description) AS description
     FROM transactions t
     LEFT JOIN users u ON u.id = t.user_id
     LEFT JOIN income i ON i.transaction_id = t.id
@@ -864,59 +957,80 @@ async function getOverallSummary() {
       totalFormatted: fmtPHP(c.total),
       count: c.count
     })),
-    recentTransactions: (txRows || []).map(t => ({
-      date: formatDateOnly(t.date),
-      type: t.type.toUpperCase(),
-      amountFormatted: fmtPHP(t.amount),
-      detail: t.type === 'income' ? (t.source || 'N/A') : `${t.category}: ${t.description || 'N/A'}`,
-      logger: t.user_name || 'Officer',
-      recordedBy: t.user_name || 'Officer'
-    }))
+    incomeCategories: (incCatRows || []).map(c => ({
+      category: c.category,
+      totalFormatted: fmtPHP(c.total),
+      count: c.count
+    })),
+    recentTransactions: (txRows || []).map(t => {
+      if (t.type === 'income') {
+        const parsed = parseIncomeCategory(t.source, t.description);
+        return {
+          date: formatDateOnly(t.date),
+          type: 'INCOME',
+          category: parsed.category,
+          description: parsed.description || 'N/A',
+          amountFormatted: fmtPHP(t.amount),
+          detail: parsed.description ? `${parsed.category}: ${parsed.description}` : parsed.category,
+          logger: t.user_name || 'Officer',
+          recordedBy: t.user_name || 'Officer'
+        };
+      }
+      return {
+        date: formatDateOnly(t.date),
+        type: t.type.toUpperCase(),
+        category: t.category || 'Expense',
+        description: t.description || 'N/A',
+        amountFormatted: fmtPHP(t.amount),
+        detail: `${t.category}: ${t.description || 'N/A'}`,
+        logger: t.user_name || 'Officer',
+        recordedBy: t.user_name || 'Officer'
+      };
+    })
   };
 }
 
 /**
- * 8. Get Complete List of Transactions (Filtered by Category, Month, Year, and/or Type)
+ * 8. Get Complete List of Transactions (Filtered by Category, Month, Year, Type, and/or Search)
  */
 /**
- * Helper to extract accurate category and description from income source
+ * Extract separated category/source and description for income records.
+ * Prefers dedicated income.description column when present; falls back safely for legacy strings.
  */
-function parseIncomeCategory(source) {
-  if (!source) return { category: 'Other Income', description: 'General Income' };
-  const str = source.trim();
+function parseIncomeCategory(source, dbDescription = null) {
+  const cleanSource = (typeof source === 'string' && source.trim()) ? source.trim() : '';
+  const cleanDesc = (typeof dbDescription === 'string' && dbDescription.trim()) ? dbDescription.trim() : null;
 
-  // If formatted like "Booth Income — Waves of Wonder: Sailing Through Safe Water"
-  const sepMatch = str.match(/^(.*?)\s+[—–-]\s+(.*)$/);
+  if (cleanDesc) {
+    return {
+      category: cleanSource || 'Other Income',
+      description: cleanDesc
+    };
+  }
+
+  if (!cleanSource) return { category: 'Other Income', description: null };
+
+  // Fallback for any unmigrated combined value using ' — ' (or dash variants)
+  const sepMatch = cleanSource.match(/^(.*?)\s+[—–-]\s+(.*)$/);
   if (sepMatch) {
     const cat = sepMatch[1].trim();
     const desc = sepMatch[2].trim();
     return {
-      category: cat || 'Income',
-      description: desc || str
+      category: cat || cleanSource,
+      description: desc || null
     };
   }
 
-  // Keywords detection
-  const lower = str.toLowerCase();
-  if (lower.includes('booth')) return { category: 'Booth Income', description: str };
-  if (lower.includes('membership')) return { category: 'Membership Fees', description: str };
-  if (lower.includes('registration') || lower.includes('reg fee')) return { category: 'Registration Fees', description: str };
-  if (lower.includes('donation')) return { category: 'Donations', description: str };
-  if (lower.includes('sponsor')) return { category: 'Sponsorship', description: str };
-  if (lower.includes('merch') || lower.includes('shirt') || lower.includes('sales')) return { category: 'Merchandise Sales', description: str };
-  if (lower.includes('ticket')) return { category: 'Ticket Sales', description: str };
-  if (lower.includes('solicitation')) return { category: 'Solicitation', description: str };
-  if (lower.includes('fundrais')) return { category: 'Fundraising', description: str };
-
-  return { category: str, description: str };
+  return { category: cleanSource, description: null };
 }
 
-async function getTransactionList({ category = null, month = null, year = null, type = null, limit = 100 } = {}) {
+async function getTransactionList({ category = null, month = null, year = null, type = null, search = null, limit = 100 } = {}) {
   let sql = `
     SELECT 
       t.id, t.type::VARCHAR AS type, t.amount, t.date,
       i.source,
-      e.category::VARCHAR AS category, e.description,
+      e.category::VARCHAR AS category,
+      COALESCE(i.description, e.description) AS description,
       u.name AS user_name
     FROM transactions t
     LEFT JOIN income i ON i.transaction_id = t.id
@@ -932,8 +1046,15 @@ async function getTransactionList({ category = null, month = null, year = null, 
   }
 
   if (category) {
-    sql += ' AND e.category::VARCHAR ILIKE ?';
-    params.push(`%${category.trim()}%`);
+    const catPattern = `%${category.trim()}%`;
+    sql += ' AND (e.category::VARCHAR ILIKE ? OR i.source ILIKE ?)';
+    params.push(catPattern, catPattern);
+  }
+
+  if (search && search.trim()) {
+    const searchPat = `%${search.trim()}%`;
+    sql += ' AND (i.source ILIKE ? OR i.description ILIKE ? OR e.category::VARCHAR ILIKE ? OR e.description ILIKE ?)';
+    params.push(searchPat, searchPat, searchPat, searchPat);
   }
 
   if (month && year) {
@@ -951,8 +1072,8 @@ async function getTransactionList({ category = null, month = null, year = null, 
   const totalAmount = records.reduce((sum, r) => sum + parseFloat(r.amount || 0), 0);
 
   let categoryLabel = category ? (category.charAt(0).toUpperCase() + category.slice(1)) : 'All Categories';
-  if (records.length > 0 && records[0].category) {
-    categoryLabel = records[0].category;
+  if (records.length > 0 && (records[0].category || records[0].source)) {
+    categoryLabel = records[0].category || records[0].source;
   }
 
   return {
@@ -970,7 +1091,7 @@ async function getTransactionList({ category = null, month = null, year = null, 
       let txDescription = r.description;
 
       if (r.type === 'income') {
-        const parsed = parseIncomeCategory(r.source);
+        const parsed = parseIncomeCategory(r.source, r.description);
         txCategory = parsed.category;
         txDescription = parsed.description;
       }
@@ -999,6 +1120,7 @@ module.exports = {
   comparePeriods,
   searchEventFinances,
   getCategoryAnalysis,
+  getIncomeAnalysis,
   getHighestExpenses,
   getHighestIncome,
   getOverallSummary,

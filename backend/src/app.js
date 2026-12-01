@@ -23,8 +23,8 @@ const corsOptions = {
 app.use(cors(corsOptions));
 
 // Body parsing
-app.use(express.json());
-app.use(express.urlencoded({ extended: true }));
+app.use(express.json({ limit: '5mb' }));
+app.use(express.urlencoded({ extended: true, limit: '5mb' }));
 
 // Serve static frontend files (public/ for HTML + assets, src/ for CSS + JS)
 app.use(express.static(path.join(__dirname, '../../frontend/public')));
@@ -47,6 +47,7 @@ app.use('/api/users', require('./routes/userRoutes'));
 app.use('/api/transactions', require('./routes/transactionRoutes'));
 app.use('/api/receipts', require('./routes/receiptRoutes'));
 app.use('/api/chatbot', require('./routes/chatbotRoutes'));
+app.use('/api/reports', require('./routes/reportRoutes'));
 
 // Serve dashboard for SPA routes
 app.get('/dashboard', (req, res) => {

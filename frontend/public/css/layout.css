@@ -37,6 +37,11 @@ body::before {
   animation: goldMove 15s ease-in-out infinite alternate;
 }
 
+html.performance-mode body::before {
+  animation: none !important;
+  filter: none !important;
+}
+
 @keyframes goldMove {
   0% {
     transform: translate(0, 0) scale(1);
@@ -516,32 +521,116 @@ body::before {
   .content-area { padding: var(--space-md); }
 }
 
+/* Desktop hides mobile drawer helpers */
+.sidebar-close-btn,
+.sidebar-overlay {
+  display: none;
+}
+
 @media (max-width: 768px) {
+  body.sidebar-drawer-open {
+    overflow: hidden;
+  }
+
+  .sidebar-overlay {
+    display: block;
+    position: fixed;
+    inset: 0;
+    background: rgba(8, 6, 4, 0.72);
+    z-index: 9500;
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transition: opacity 0.25s ease, visibility 0.25s ease;
+  }
+
+  .sidebar-overlay.active {
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+  }
+
   .sidebar {
-    transform: translateX(-100%);
+    position: fixed;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    height: 100dvh;
+    max-height: 100dvh;
+    width: min(280px, 84vw);
+    flex: none;
     margin: 0;
-    height: 100vh;
-    border-radius: 0;
+    border-radius: 0 18px 18px 0;
     border: none;
-    border-right: 1px solid var(--border-color);
-    width: var(--sidebar-expanded);
-    z-index: 200;
-    transition: transform 0.25s cubic-bezier(0.4, 0, 0.2, 1);
+    border-right: 1px solid rgba(212, 175, 55, 0.2);
+    background: #140d07;
+    padding: calc(16px + env(safe-area-inset-top, 0px)) 14px calc(16px + env(safe-area-inset-bottom, 0px)) calc(14px + env(safe-area-inset-left, 0px));
+    transform: translateX(-105%);
+    visibility: hidden;
+    pointer-events: none;
+    z-index: 9510;
+    box-shadow: 12px 0 36px rgba(0, 0, 0, 0.7);
+    transition: transform 0.26s cubic-bezier(0.22, 1, 0.36, 1), visibility 0.26s ease;
+    overflow-y: auto;
+    overflow-x: hidden;
   }
 
   .sidebar.open {
     transform: translateX(0);
+    visibility: visible;
+    pointer-events: auto;
   }
 
-  .sidebar.open + .main-content::before {
-    content: '';
-    position: fixed;
-    inset: 0;
-    background: rgba(0,0,0,0.5);
-    z-index: 150;
+  .sidebar-brand {
+    padding: 8px 6px 12px;
+    margin-bottom: var(--space-sm);
+  }
+
+  .sidebar-logo-text {
+    opacity: 1;
+    transform: translateX(0);
+    pointer-events: auto;
+  }
+
+  .sidebar-close-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    margin-left: auto;
+    width: 34px;
+    height: 34px;
+    border-radius: var(--radius-full);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(255, 255, 255, 0.04);
+    color: var(--text-secondary);
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: border-color 0.2s ease, color 0.2s ease, background 0.2s ease;
+  }
+
+  .sidebar-close-btn:hover,
+  .sidebar-close-btn:focus-visible {
+    border-color: var(--gold);
+    color: var(--gold-light);
+    background: rgba(212, 175, 55, 0.12);
+    outline: none;
+  }
+
+  .sidebar-close-btn svg {
+    width: 18px;
+    height: 18px;
+  }
+
+  .sidebar-nav {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    gap: 6px;
   }
 
   .main-content {
+    width: 100%;
+    max-width: 100%;
     padding-left: 0;
   }
 
@@ -550,8 +639,28 @@ body::before {
   }
 
   .topbar {
-    padding-left: var(--space-xl);
+    padding: 0 14px;
+    margin: 6px 8px 0;
+    gap: var(--space-sm);
+    height: 56px;
     position: sticky;
+  }
+
+  .breadcrumbs {
+    margin-left: 4px;
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  .breadcrumb-current {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .topbar-right {
+    gap: 8px;
+    flex-shrink: 0;
   }
 
   .sidebar-link span {
@@ -562,7 +671,15 @@ body::before {
   }
 
   .sidebar-link {
+    width: 100%;
+    padding: 12px 10px;
     justify-content: flex-start;
+    overflow: visible;
+  }
+
+  .sidebar-footer {
+    padding-top: var(--space-md);
+    flex-shrink: 0;
   }
 
   .search-bar {

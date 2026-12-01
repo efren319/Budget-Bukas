@@ -244,6 +244,18 @@ function handleFADateClick(dateStr) {
     cell.classList.toggle('fa-selected', cell.dataset.date === dateStr);
   });
 
+  // Scroll horizontally inside overflowing heatmap containers so selected cell stays reachable
+  document.querySelectorAll('#analytics-activity-content .fa-heatmap-scroll').forEach(scrollBox => {
+    if (scrollBox.scrollWidth <= scrollBox.clientWidth) return;
+    const selectedCell = scrollBox.querySelector(`.heatmap-cell[data-date="${dateStr}"]`);
+    if (selectedCell) {
+      const boxRect = scrollBox.getBoundingClientRect();
+      const cellRect = selectedCell.getBoundingClientRect();
+      const targetLeft = scrollBox.scrollLeft + (cellRect.left - boxRect.left) - (scrollBox.clientWidth / 2) + (selectedCell.offsetWidth / 2);
+      scrollBox.scrollLeft = Math.max(0, targetLeft);
+    }
+  });
+
   // Filter transactions for this exact date (both income and expenses)
   const dateTx = faState.allTransactions.filter(tx => {
     const txDate = (tx.date || '').slice(0, 10);
@@ -343,8 +355,8 @@ function renderFATransactions(dateStr, transactions) {
 
     if (isIncome) totalIncome += amt; else totalExpense += amt;
 
-    const label = isIncome ? (tx.source || 'Income') : (tx.category || 'Expense');
-    const description = tx.description || '';
+    const label = isIncome ? (tx.source || tx.category || 'Income') : (tx.category || 'Expense');
+    const cleanDesc = typeof tx.description === 'string' ? tx.description.trim() : '';
     const addedBy = tx.userName || tx.user_name || '';
 
     const formattedAmt = typeof formatPeso === 'function' ? formatPeso(amt) : `₱${amt.toFixed(2)}`;
@@ -354,7 +366,7 @@ function renderFATransactions(dateStr, transactions) {
         <div class="fa-tx-item-icon ${typeClass}">${typeIcon}</div>
         <div class="fa-tx-item-info">
           <div class="fa-tx-item-label">${escapeHtml(label)}</div>
-          ${description ? `<div class="fa-tx-item-desc">${escapeHtml(description)}</div>` : ''}
+          ${cleanDesc ? `<div class="fa-tx-item-desc" title="${escapeHtml(cleanDesc)}">${escapeHtml(cleanDesc)}</div>` : '<div class="fa-tx-item-desc empty">No description</div>'}
           <div class="fa-tx-item-meta">
             <span class="fa-tx-item-type">${typeLabel}</span>
             ${addedBy ? `<span class="fa-tx-item-added-by">Added by ${escapeHtml(addedBy)}</span>` : ''}

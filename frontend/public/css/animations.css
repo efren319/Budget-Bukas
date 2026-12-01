@@ -73,9 +73,11 @@
               box-shadow var(--duration-normal) var(--ease-smooth);
 }
 
-.hover-lift:hover {
-  transform: translateY(-4px) scale(1.02);
-  box-shadow: 0 10px 25px rgba(212, 175, 55, 0.15), 0 5px 10px rgba(0,0,0,0.3);
+@media (hover: hover) and (pointer: fine) {
+  .hover-lift:hover {
+    transform: translateY(-4px) scale(1.02);
+    box-shadow: 0 10px 25px rgba(212, 175, 55, 0.15), 0 5px 10px rgba(0,0,0,0.3);
+  }
 }
 
 /* ---- Skeleton loader ---- */

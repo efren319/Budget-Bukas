@@ -71,8 +71,11 @@ CREATE TABLE income (
   id SERIAL PRIMARY KEY,
   transaction_id INT NOT NULL UNIQUE,
   source VARCHAR(255) NOT NULL,
+  description TEXT,
   FOREIGN KEY (transaction_id) REFERENCES transactions(id) ON DELETE CASCADE
 );
+
+CREATE INDEX idx_income_source ON income(source);
 
 
 -- ============================================
@@ -220,3 +223,35 @@ BEGIN
   ORDER BY SUM(t.amount) DESC;
 END;
 $$ LANGUAGE plpgsql;
+
+-- ============================================
+-- TABLE: cash_flow_reports (Saved Generated & Edited Reports)
+-- ============================================
+CREATE TABLE IF NOT EXISTS cash_flow_reports (
+  id SERIAL PRIMARY KEY,
+  title VARCHAR(255) NOT NULL,
+  report_date DATE NOT NULL,
+  start_date DATE DEFAULT NULL,
+  end_date DATE DEFAULT NULL,
+  event_filter VARCHAR(255) DEFAULT NULL,
+  selected_transaction_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
+  selected_sections JSONB NOT NULL DEFAULT '{}'::jsonb,
+  signatories JSONB NOT NULL DEFAULT '{}'::jsonb,
+  financial_snapshot JSONB NOT NULL DEFAULT '{}'::jsonb,
+  document_json JSONB NOT NULL,
+  document_html TEXT NOT NULL,
+  status VARCHAR(20) NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'final')),
+  created_by INT REFERENCES users(id) ON DELETE SET NULL,
+  created_by_name VARCHAR(150) DEFAULT NULL,
+  updated_by INT REFERENCES users(id) ON DELETE SET NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_cash_flow_reports_status ON cash_flow_reports (status);
+CREATE INDEX IF NOT EXISTS idx_cash_flow_reports_updated_at ON cash_flow_reports (updated_at DESC);
+
+CREATE TRIGGER trg_cash_flow_reports_updated_at
+BEFORE UPDATE ON cash_flow_reports
+FOR EACH ROW
+EXECUTE FUNCTION update_timestamp();

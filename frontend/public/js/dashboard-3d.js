@@ -4,28 +4,58 @@
  * delta-time smoothing, and automatic adaptive GPU throttling on slower devices.
  */
 
-import * as THREE from 'three';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
-import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
-
 (function () {
   'use strict';
 
-  /* ---------- bail on small screens ---------- */
   const MQ_MIN = 900;
-  if (window.innerWidth < MQ_MIN) {
-    window.dispatchEvent(new Event('dashboard-3d-loaded'));
-    return;
-  }
+  const isSmallScreen = () => (window.innerWidth || document.documentElement.clientWidth || 1024) < MQ_MIN;
 
   const canvas = document.getElementById('dashboard-3d-canvas');
   if (!canvas) {
     window.dispatchEvent(new Event('dashboard-3d-loaded'));
     return;
   }
+
+  let initialized = false;
+  let booting = false;
+  let pauseLoopRef = null;
+  let resumeLoopRef = null;
+
+  async function initScene() {
+    if (initialized || booting || isSmallScreen()) return;
+    booting = true;
+    try {
+      const [
+        THREE,
+        { GLTFLoader },
+        { EffectComposer },
+        { RenderPass },
+        { UnrealBloomPass },
+        { OutputPass }
+      ] = await Promise.all([
+        import('three'),
+        import('three/addons/loaders/GLTFLoader.js'),
+        import('three/addons/postprocessing/EffectComposer.js'),
+        import('three/addons/postprocessing/RenderPass.js'),
+        import('three/addons/postprocessing/UnrealBloomPass.js'),
+        import('three/addons/postprocessing/OutputPass.js')
+      ]);
+
+      if (isSmallScreen()) {
+        booting = false;
+        return;
+      }
+      initialized = true;
+      booting = false;
+      startDashboard3D(THREE, GLTFLoader, EffectComposer, RenderPass, UnrealBloomPass, OutputPass);
+    } catch (err) {
+      booting = false;
+      console.warn('[dashboard-3d] Failed to load 3D scene:', err);
+      window.dispatchEvent(new Event('dashboard-3d-loaded'));
+    }
+  }
+
+  function startDashboard3D(THREE, GLTFLoader, EffectComposer, RenderPass, UnrealBloomPass, OutputPass) {
 
   const isConstrainedDevice =
     (navigator.deviceMemory && navigator.deviceMemory <= 4) ||
@@ -265,6 +295,11 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
   function onPerfChange(e) {
     isPerfMode = Boolean(e.detail && e.detail.enabled);
     syncQuality();
+    if (isSmallScreen() || (isPerfMode && window.innerWidth <= 768)) {
+      if (pauseLoopRef) pauseLoopRef();
+    } else if (resumeLoopRef) {
+      resumeLoopRef();
+    }
   }
   window.addEventListener('pondosync-perf-change', onPerfChange);
 
@@ -396,5 +431,40 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 
   window.addEventListener('pagehide', disposeScene, { once: true });
 
-  rafId = requestAnimationFrame(animate);
+  pauseLoopRef = () => {
+    if (rafId !== null) {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+  };
+
+  resumeLoopRef = () => {
+    if (rafId === null && !isSmallScreen()) {
+      prevTickAt = 0;
+      sceneDirty = true;
+      resize();
+      rafId = requestAnimationFrame(animate);
+    }
+  };
+
+  if (!isSmallScreen()) {
+    rafId = requestAnimationFrame(animate);
+  }
+  } // end startDashboard3D
+
+  if (isSmallScreen()) {
+    window.dispatchEvent(new Event('dashboard-3d-loaded'));
+  } else {
+    initScene();
+  }
+
+  window.addEventListener('resize', () => {
+    if (isSmallScreen()) {
+      if (pauseLoopRef) pauseLoopRef();
+    } else if (!initialized) {
+      initScene();
+    } else if (resumeLoopRef) {
+      resumeLoopRef();
+    }
+  }, { passive: true });
 })();

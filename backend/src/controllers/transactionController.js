@@ -5,20 +5,54 @@
 const { body, query, validationResult } = require('express-validator');
 const pool = require('../config/db');
 
+// Ensure income.description column and source index exist even on fresh environments
+async function ensureIncomeDescriptionSchema() {
+  try {
+    await pool.query('ALTER TABLE income ADD COLUMN IF NOT EXISTS description TEXT');
+    await pool.query('CREATE INDEX IF NOT EXISTS idx_income_source ON income (source)');
+  } catch (err) {
+    console.warn('Income schema check note:', err.message);
+  }
+}
+const incomeSchemaReady = ensureIncomeDescriptionSchema();
+
+function normalizeIncomeSource(source, category) {
+  if (typeof source === 'string' && source.trim()) return source.trim();
+  if (typeof category === 'string' && category.trim()) return category.trim();
+  return '';
+}
+
+function normalizeDescription(description) {
+  if (typeof description !== 'string') return null;
+  const trimmed = description.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
 // Validation rules for creating/updating transactions
 const transactionValidation = [
   body('type').isIn(['income', 'expense']).withMessage('Type must be income or expense'),
   body('amount').isFloat({ min: 0.01 }).withMessage('Amount must be a positive number'),
   body('date').isISO8601().withMessage('Valid date required (YYYY-MM-DD)'),
-  body('source').if(body('type').equals('income')).notEmpty().withMessage('Source required for income'),
-  body('category').if(body('type').equals('expense')).notEmpty().withMessage('Category required for expense')
+  body('source').custom((value, { req }) => {
+    if (req.body.type !== 'income') return true;
+    const resolved = normalizeIncomeSource(value, req.body.category);
+    if (!resolved) {
+      throw new Error('Category/source required for income');
+    }
+    if (resolved.length > 255) {
+      throw new Error('Income category/source must be 255 characters or less');
+    }
+    return true;
+  }),
+  body('category').if(body('type').equals('expense')).trim().notEmpty().withMessage('Category required for expense'),
+  body('description').optional({ nullable: true }).isString().withMessage('Description must be text')
 ];
 
 /**
  * Build shared SQL WHERE filter clause and bound parameters for transaction queries.
  * Uses case-insensitive ILIKE for category/source/description and exact match for numeric amounts.
  */
-function buildTransactionFilters({ type, category, startDate, endDate, search }) {
+function buildTransactionFilters({ type, category, source, startDate, endDate, search }) {
   const clauses = [];
   const params = [];
 
@@ -26,9 +60,13 @@ function buildTransactionFilters({ type, category, startDate, endDate, search })
     clauses.push('t.type = ?');
     params.push(type);
   }
+  if (source) {
+    clauses.push('LOWER(TRIM(i.source)) = LOWER(?)');
+    params.push(String(source).trim());
+  }
   if (category) {
-    clauses.push('e.category = ?');
-    params.push(category);
+    clauses.push('(e.category = ? OR LOWER(TRIM(i.source)) = LOWER(?))');
+    params.push(category, String(category).trim());
   }
   if (startDate) {
     clauses.push('t.date >= ?');
@@ -49,11 +87,11 @@ function buildTransactionFilters({ type, category, startDate, endDate, search })
     const hasExactAmount = isNumeric && Number.isFinite(parsedAmount) && parsedAmount >= 0 && parsedAmount <= 999999999.99;
 
     if (hasExactAmount) {
-      clauses.push("(i.source ILIKE ? ESCAPE '!' OR e.description ILIKE ? ESCAPE '!' OR e.category ILIKE ? ESCAPE '!' OR t.amount = ?)");
-      params.push(searchVal, searchVal, searchVal, parsedAmount);
+      clauses.push("(i.source ILIKE ? ESCAPE '!' OR i.description ILIKE ? ESCAPE '!' OR e.description ILIKE ? ESCAPE '!' OR e.category ILIKE ? ESCAPE '!' OR t.amount = ?)");
+      params.push(searchVal, searchVal, searchVal, searchVal, parsedAmount);
     } else {
-      clauses.push("(i.source ILIKE ? ESCAPE '!' OR e.description ILIKE ? ESCAPE '!' OR e.category ILIKE ? ESCAPE '!')");
-      params.push(searchVal, searchVal, searchVal);
+      clauses.push("(i.source ILIKE ? ESCAPE '!' OR i.description ILIKE ? ESCAPE '!' OR e.description ILIKE ? ESCAPE '!' OR e.category ILIKE ? ESCAPE '!')");
+      params.push(searchVal, searchVal, searchVal, searchVal);
     }
   }
 
@@ -66,6 +104,7 @@ function buildTransactionFilters({ type, category, startDate, endDate, search })
 // GET /api/transactions — List all (with filters)
 async function getAll(req, res) {
   try {
+    await incomeSchemaReady;
     const { sort, order, page, limit } = req.query;
     const { filterSql, filterParams } = buildTransactionFilters(req.query);
 
@@ -74,7 +113,8 @@ async function getAll(req, res) {
         t.id, t.type, t.amount, t.date, t.created_at, t.user_id,
         u.name AS user_name,
         i.source,
-        e.category, e.description,
+        e.category,
+        COALESCE(i.description, e.description) AS description,
         r.id AS receipt_id
       FROM transactions t
       LEFT JOIN users u ON u.id = t.user_id
@@ -134,11 +174,13 @@ async function getAll(req, res) {
 // GET /api/transactions/:id — Get single transaction
 async function getOne(req, res) {
   try {
+    await incomeSchemaReady;
     const [rows] = await pool.query(`
       SELECT 
         t.*, u.name AS user_name,
         i.source,
-        e.category, e.description,
+        e.category,
+        COALESCE(i.description, e.description) AS description,
         r.id AS receipt_id
       FROM transactions t
       LEFT JOIN users u ON u.id = t.user_id
@@ -161,6 +203,7 @@ async function getOne(req, res) {
 
 // POST /api/transactions — Create new transaction
 async function create(req, res) {
+  await incomeSchemaReady;
   const connection = await pool.getConnection();
   try {
     const errors = validationResult(req);
@@ -169,6 +212,7 @@ async function create(req, res) {
     }
 
     const { type, amount, date, source, category, description } = req.body;
+    const cleanDesc = normalizeDescription(description);
 
     await connection.beginTransaction();
 
@@ -181,24 +225,29 @@ async function create(req, res) {
 
     // Insert child record
     if (type === 'income') {
+      const incomeSource = normalizeIncomeSource(source, category);
       await connection.query(
-        'INSERT INTO income (transaction_id, source) VALUES (?, ?)',
-        [transactionId, source]
+        'INSERT INTO income (transaction_id, source, description) VALUES (?, ?, ?)',
+        [transactionId, incomeSource, cleanDesc]
       );
+      await connection.commit();
+      return res.status(201).json({
+        success: true,
+        message: 'Transaction created.',
+        data: { id: transactionId, type, amount, date, source: incomeSource, description: cleanDesc }
+      });
     } else {
       await connection.query(
         'INSERT INTO expenses (transaction_id, category, description) VALUES (?, ?, ?)',
-        [transactionId, category, description || null]
+        [transactionId, category.trim(), cleanDesc]
       );
+      await connection.commit();
+      return res.status(201).json({
+        success: true,
+        message: 'Transaction created.',
+        data: { id: transactionId, type, amount, date, category: category.trim(), description: cleanDesc }
+      });
     }
-
-    await connection.commit();
-
-    res.status(201).json({
-      success: true,
-      message: 'Transaction created.',
-      data: { id: transactionId, type, amount, date }
-    });
   } catch (error) {
     await connection.rollback();
     console.error('Create transaction error:', error);
@@ -210,6 +259,7 @@ async function create(req, res) {
 
 // PUT /api/transactions/:id — Update transaction
 async function update(req, res) {
+  await incomeSchemaReady;
   const connection = await pool.getConnection();
   try {
     const errors = validationResult(req);
@@ -218,6 +268,8 @@ async function update(req, res) {
     }
 
     const { type, amount, date, source, category, description } = req.body;
+    const hasDescriptionField = Object.prototype.hasOwnProperty.call(req.body, 'description');
+    const explicitDesc = hasDescriptionField ? normalizeDescription(description) : undefined;
     const { id } = req.params;
 
     // Check if transaction exists
@@ -234,28 +286,40 @@ async function update(req, res) {
       [type, amount, date, id]
     );
 
+    const [incomeRows] = await connection.query('SELECT id, description FROM income WHERE transaction_id = ?', [id]);
+    const [expenseRows] = await connection.query('SELECT id, description FROM expenses WHERE transaction_id = ?', [id]);
+
     if (type === 'income') {
+      const incomeSource = normalizeIncomeSource(source, category);
+      const fallbackDesc = incomeRows[0]?.description ?? expenseRows[0]?.description ?? null;
+      const cleanDesc = hasDescriptionField ? explicitDesc : normalizeDescription(fallbackDesc);
       // Update income child row, or insert if missing
-      const [incomeRows] = await connection.query('SELECT id FROM income WHERE transaction_id = ?', [id]);
       if (incomeRows.length > 0) {
-        await connection.query('UPDATE income SET source = ? WHERE transaction_id = ?', [source, id]);
+        await connection.query(
+          'UPDATE income SET source = ?, description = ? WHERE transaction_id = ?',
+          [incomeSource, cleanDesc, id]
+        );
       } else {
-        await connection.query('INSERT INTO income (transaction_id, source) VALUES (?, ?)', [id, source]);
+        await connection.query(
+          'INSERT INTO income (transaction_id, source, description) VALUES (?, ?, ?)',
+          [id, incomeSource, cleanDesc]
+        );
       }
       // Remove any leftover expense row (type switched)
       await connection.query('DELETE FROM expenses WHERE transaction_id = ?', [id]);
     } else {
+      const fallbackDesc = expenseRows[0]?.description ?? incomeRows[0]?.description ?? null;
+      const cleanDesc = hasDescriptionField ? explicitDesc : normalizeDescription(fallbackDesc);
       // Update expense child row, or insert if missing — PRESERVE existing row to keep receipt FK intact
-      const [expenseRows] = await connection.query('SELECT id FROM expenses WHERE transaction_id = ?', [id]);
       if (expenseRows.length > 0) {
         await connection.query(
           'UPDATE expenses SET category = ?, description = ? WHERE transaction_id = ?',
-          [category, description || null, id]
+          [category.trim(), cleanDesc, id]
         );
       } else {
         await connection.query(
           'INSERT INTO expenses (transaction_id, category, description) VALUES (?, ?, ?)',
-          [id, category, description || null]
+          [id, category.trim(), cleanDesc]
         );
       }
       // Remove any leftover income row (type switched)
@@ -293,6 +357,7 @@ async function remove(req, res) {
 // GET /api/dashboard/stats — Summary statistics
 async function getStats(req, res) {
   try {
+    await incomeSchemaReady;
     // Get total balance
     const [balance] = await pool.query('SELECT * FROM total_balance');
 
@@ -311,7 +376,7 @@ async function getStats(req, res) {
     // Get recent transactions
     const [recent] = await pool.query(`
       SELECT t.id, t.type, t.amount, t.date, u.name AS user_name,
-             i.source, e.category, e.description
+             i.source, e.category, COALESCE(i.description, e.description) AS description
       FROM transactions t
       LEFT JOIN users u ON u.id = t.user_id
       LEFT JOIN income i ON i.transaction_id = t.id
@@ -393,37 +458,29 @@ async function getChartData(req, res) {
   }
 }
 
-// Dynamic grouping for income sources sharing common prefixes or delimiters
+/**
+ * Extract canonical income category/source name, handling legacy combined strings cleanly.
+ */
+function extractIncomeCategoryName(rawSource) {
+  const rawName = (rawSource || 'Other').trim();
+  // Legacy fallback for unmigrated combined entries (e.g. "Membership Fee — BSIT-1101")
+  const delimiterMatch = rawName.match(/^([^—–:\-|•/]{3,})\s*[—–:\-|•/]/);
+  if (delimiterMatch) return delimiterMatch[1].trim();
+  const parenMatch = rawName.match(/^([^(]{3,})\s*\(/);
+  if (parenMatch) return parenMatch[1].trim();
+  return rawName;
+}
+
+// Dynamic grouping for income sources/categories
 function groupIncomeSources(rows) {
   const groups = new Map();
 
   for (const row of rows) {
-    const rawName = (row.name || 'Other').trim();
+    const cleanKey = extractIncomeCategoryName(row.name);
     const amount = parseFloat(row.total) || 0;
     const count = parseInt(row.count) || 1;
-
-    // Detect common delimiter prefixes dynamically:
-    // e.g. "Membership Fee — BSIT-1101", "Membership Fee - BSIT-1102", "Sponsorship: Tech Corp", "Merchandise / Shirts"
-    // Delimiters: em-dash (—), en-dash (–), hyphen (-), colon (:), pipe (|), bullet (•), slash (/)
-    const delimiterMatch = rawName.match(/^([^—–:\-|•/]{3,})\s*[—–:\-|•/]/);
-    let groupKey;
-
-    if (delimiterMatch) {
-      groupKey = delimiterMatch[1].trim();
-    } else {
-      // Check for parenthetical prefix e.g. "Donations (Batch 2024)"
-      const parenMatch = rawName.match(/^([^(]{3,})\s*\(/);
-      if (parenMatch) {
-        groupKey = parenMatch[1].trim();
-      } else {
-        groupKey = rawName;
-      }
-    }
-
-    const cleanKey = groupKey;
     const lookupKey = cleanKey.toLowerCase();
 
-    // Check if we already have a group with this lookup key
     let existingKey = null;
     for (const k of groups.keys()) {
       if (k.toLowerCase() === lookupKey) {
@@ -456,7 +513,11 @@ function groupIncomeSources(rows) {
 // GET /api/transactions/dashboard/analytics — Financial Analytics endpoint
 async function getAnalyticsData(req, res) {
   try {
+    await incomeSchemaReady;
     let { startDate, endDate, groupBy, tab } = req.query;
+    const rawFilterSource = typeof (req.query.source || req.query.incomeCategory) === 'string'
+      ? (req.query.source || req.query.incomeCategory).trim()
+      : '';
 
     // Defaults: if no dates provided or if 'all', determine all-time range from DB
     if (!startDate || startDate === 'all' || !endDate || endDate === 'all') {
@@ -485,6 +546,10 @@ async function getAnalyticsData(req, res) {
       tab = 'cashflow';
     }
 
+    const filterSource = (tab === 'income' && rawFilterSource && rawFilterSource.toLowerCase() !== 'all')
+      ? rawFilterSource
+      : '';
+
     // Calculate previous period (same duration, immediately before startDate)
     const start = new Date(startDate);
     const end = new Date(endDate);
@@ -498,18 +563,26 @@ async function getAnalyticsData(req, res) {
     let chartLabelExpr;
     let chartGroupExpr;
     if (groupBy === 'day') {
-      chartLabelExpr = `TO_CHAR(date, 'YYYY-MM-DD')`;
-      chartGroupExpr = `TO_CHAR(date, 'YYYY-MM-DD')`;
+      chartLabelExpr = `TO_CHAR(t.date, 'YYYY-MM-DD')`;
+      chartGroupExpr = `TO_CHAR(t.date, 'YYYY-MM-DD')`;
     } else if (groupBy === 'week') {
-      chartLabelExpr = `TO_CHAR(DATE_TRUNC('week', date), 'YYYY-MM-DD')`;
-      chartGroupExpr = `DATE_TRUNC('week', date)`;
+      chartLabelExpr = `TO_CHAR(DATE_TRUNC('week', t.date), 'YYYY-MM-DD')`;
+      chartGroupExpr = `DATE_TRUNC('week', t.date)`;
     } else if (groupBy === 'month') {
-      chartLabelExpr = `TO_CHAR(date, 'YYYY-MM')`;
-      chartGroupExpr = `TO_CHAR(date, 'YYYY-MM')`;
+      chartLabelExpr = `TO_CHAR(t.date, 'YYYY-MM')`;
+      chartGroupExpr = `TO_CHAR(t.date, 'YYYY-MM')`;
     } else {
-      chartLabelExpr = `TO_CHAR(date, 'YYYY')`;
-      chartGroupExpr = `TO_CHAR(date, 'YYYY')`;
+      chartLabelExpr = `TO_CHAR(t.date, 'YYYY')`;
+      chartGroupExpr = `TO_CHAR(t.date, 'YYYY')`;
     }
+
+    const incomeJoinSql = filterSource ? ' LEFT JOIN income inc ON inc.transaction_id = t.id' : '';
+    const incomeAmountExpr = filterSource
+      ? "CASE WHEN t.type = 'income' AND LOWER(TRIM(COALESCE(inc.source, ''))) = LOWER(?) THEN t.amount ELSE 0 END"
+      : "CASE WHEN t.type = 'income' THEN t.amount ELSE 0 END";
+    const summaryParams = filterSource ? [filterSource, startDate, endDate] : [startDate, endDate];
+    const prevParams = filterSource ? [filterSource, prevStartDate, prevEndDate] : [prevStartDate, prevEndDate];
+    const chartParams = filterSource ? [filterSource, startDate, endDate] : [startDate, endDate];
 
     // ── 2. Run Database Queries in One Consolidated Parallel Batch ──
     const [
@@ -522,11 +595,11 @@ async function getAnalyticsData(req, res) {
       // A. Summary for selected period
       pool.query(`
         SELECT
-          COALESCE(SUM(CASE WHEN type = 'income' THEN amount ELSE 0 END), 0) AS "totalIncome",
-          COALESCE(SUM(CASE WHEN type = 'expense' THEN amount ELSE 0 END), 0) AS "totalExpenses"
-        FROM transactions
-        WHERE date >= ? AND date <= ?
-      `, [startDate, endDate]),
+          COALESCE(SUM(${incomeAmountExpr}), 0) AS "totalIncome",
+          COALESCE(SUM(CASE WHEN t.type = 'expense' THEN t.amount ELSE 0 END), 0) AS "totalExpenses"
+        FROM transactions t${incomeJoinSql}
+        WHERE t.date >= ? AND t.date <= ?
+      `, summaryParams),
       // B. Cumulative remaining balance up to endDate
       pool.query(`
         SELECT
@@ -538,27 +611,27 @@ async function getAnalyticsData(req, res) {
       // C. Previous period summary for comparisons
       pool.query(`
         SELECT
-          COALESCE(SUM(CASE WHEN type = 'income' THEN amount ELSE 0 END), 0) AS "prevTotalIncome",
-          COALESCE(SUM(CASE WHEN type = 'expense' THEN amount ELSE 0 END), 0) AS "prevTotalExpenses"
-        FROM transactions
-        WHERE date >= ? AND date <= ?
-      `, [prevStartDate, prevEndDate]),
+          COALESCE(SUM(${incomeAmountExpr}), 0) AS "prevTotalIncome",
+          COALESCE(SUM(CASE WHEN t.type = 'expense' THEN t.amount ELSE 0 END), 0) AS "prevTotalExpenses"
+        FROM transactions t${incomeJoinSql}
+        WHERE t.date >= ? AND t.date <= ?
+      `, prevParams),
       // D. Chart aggregated series
       pool.query(`
         SELECT
           ${chartLabelExpr} AS label,
-          COALESCE(SUM(CASE WHEN type = 'income' THEN amount ELSE 0 END), 0) AS income,
-          COALESCE(SUM(CASE WHEN type = 'expense' THEN amount ELSE 0 END), 0) AS expenses
-        FROM transactions
-        WHERE date >= ? AND date <= ?
+          COALESCE(SUM(${incomeAmountExpr}), 0) AS income,
+          COALESCE(SUM(CASE WHEN t.type = 'expense' THEN t.amount ELSE 0 END), 0) AS expenses
+        FROM transactions t${incomeJoinSql}
+        WHERE t.date >= ? AND t.date <= ?
         GROUP BY ${chartGroupExpr}
         ORDER BY ${chartGroupExpr}
-      `, [startDate, endDate]),
+      `, chartParams),
       // E. All transaction records with details (for breakdowns, recent, and yearly heatmaps)
       pool.query(`
         SELECT t.id, t.type, t.amount, TO_CHAR(t.date, 'YYYY-MM-DD') AS date,
                u.name AS user_name,
-               i.source, e.category, e.description
+               i.source, e.category, COALESCE(i.description, e.description) AS description
         FROM transactions t
         LEFT JOIN users u ON u.id = t.user_id
         LEFT JOIN income i ON i.transaction_id = t.id
@@ -598,7 +671,6 @@ async function getAnalyticsData(req, res) {
     }));
 
     // ── 3. High-Performance In-Memory Derivations (0ms) ──
-    // Complete activity records across all years for GitHub-style yearly heatmaps
     const calendarActivity = txRows.map(r => ({
       id: r.id,
       type: r.type,
@@ -618,6 +690,7 @@ async function getAnalyticsData(req, res) {
     const srcMap = new Map();
     let topExpense = null;
     let topIncome = null;
+    const filterSourceLower = filterSource.toLowerCase();
 
     for (const tx of periodTx) {
       const amt = parseFloat(tx.amount);
@@ -638,8 +711,9 @@ async function getAnalyticsData(req, res) {
         s.total += amt;
         s.count += 1;
 
-        if (!topIncome || amt > topIncome.amount) {
-          topIncome = { id: tx.id, amount: amt, label: src, date: tx.date };
+        const matchesFilter = !filterSource || extractIncomeCategoryName(src).toLowerCase() === filterSourceLower;
+        if (matchesFilter && (!topIncome || amt > topIncome.amount)) {
+          topIncome = { id: tx.id, amount: amt, label: src, source: src, description: tx.description || null, date: tx.date };
         }
       }
     }
@@ -650,11 +724,15 @@ async function getAnalyticsData(req, res) {
 
     const rawSources = Array.from(srcMap.values())
       .map(s => ({ name: s.name, total: Math.round(s.total * 100) / 100, count: s.count }));
-    const sourcesBreakdown = groupIncomeSources(rawSources);
+    const allSourcesBreakdown = groupIncomeSources(rawSources);
+    const sourcesBreakdown = filterSource
+      ? allSourcesBreakdown.filter(s => s.name.toLowerCase() === filterSourceLower)
+      : allSourcesBreakdown;
 
     const breakdown = {
       categories: categoriesBreakdown,
-      sources: sourcesBreakdown
+      sources: sourcesBreakdown,
+      allIncomeSources: allSourcesBreakdown.map(s => s.name)
     };
 
     const topRecords = {
@@ -670,12 +748,19 @@ async function getAnalyticsData(req, res) {
 
     const recentTransactions = {
       income: descTx
-        .filter(t => t.type === 'income')
-        .slice(0, 4)
-        .map(t => ({ id: t.id, amount: parseFloat(t.amount), date: t.date, label: t.source })),
+        .filter(t => t.type === 'income' && (!filterSource || extractIncomeCategoryName(t.source).toLowerCase() === filterSourceLower))
+        .slice(0, 6)
+        .map(t => ({
+          id: t.id,
+          amount: parseFloat(t.amount),
+          date: t.date,
+          label: t.source,
+          source: t.source,
+          description: t.description || null
+        })),
       expenses: descTx
         .filter(t => t.type === 'expense')
-        .slice(0, 4)
+        .slice(0, 6)
         .map(t => ({ id: t.id, amount: parseFloat(t.amount), date: t.date, label: t.category, description: t.description }))
     };
 
@@ -709,7 +794,10 @@ async function getAnalyticsData(req, res) {
       }
 
       if (sourcesBreakdown.length > 0) {
-        if (comparison.incomeChange !== null && comparison.incomeChange !== 0) {
+        if (filterSource) {
+          const topSrc = sourcesBreakdown[0];
+          insights.income = `${topSrc.name} recorded ${topSrc.count} transaction${topSrc.count === 1 ? '' : 's'} totaling ₱${topSrc.total.toLocaleString()} this period.`;
+        } else if (comparison.incomeChange !== null && comparison.incomeChange !== 0) {
           const direction = comparison.incomeChange > 0 ? 'grew' : 'declined';
           insights.income = `Income ${direction} by ${Math.abs(comparison.incomeChange)}% this period.`;
         } else {
@@ -728,6 +816,7 @@ async function getAnalyticsData(req, res) {
       comparison,
       chart,
       breakdown,
+      selectedIncomeSource: filterSource,
       topRecords,
       topRecord: tab === 'expenses' ? topExpense : (tab === 'income' ? topIncome : (topExpense || topIncome)),
       recentTransactions,
@@ -747,9 +836,14 @@ async function getAnalyticsData(req, res) {
   }
 }
 
-// GET /api/transactions/categories — Get unique categories
+// GET /api/transactions/categories — Get unique categories (expenses by default, or income if ?type=income)
 async function getCategories(req, res) {
   try {
+    await incomeSchemaReady;
+    if (req.query.type === 'income') {
+      const [rows] = await pool.query('SELECT DISTINCT source FROM income ORDER BY source');
+      return res.json({ success: true, data: rows.map(r => r.source) });
+    }
     const [rows] = await pool.query(
       'SELECT DISTINCT category FROM expenses ORDER BY category'
     );

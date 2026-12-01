@@ -69,10 +69,24 @@ function applyUserToUI(currentUser, isInitial = false) {
     }
   }
 
+const ADMIN_ONLY_PAGES = new Set(['add-transaction', 'cashflow-report', 'admin']);
+
   const adminElements = document.querySelectorAll('.admin-only');
   adminElements.forEach(el => {
     el.style.display = isAdmin() ? 'flex' : 'none';
   });
+
+  // Authoritative security check: if background /auth/me shows non-admin while on admin page, deny access
+  if (!isAdmin()) {
+    const activePage = document.querySelector('.page.active');
+    const activeId = activePage ? activePage.id.replace(/^page-/, '') : '';
+    if (ADMIN_ONLY_PAGES.has(activeId)) {
+      navigateTo('access-denied');
+      if (typeof showToast === 'function') {
+        showToast('Administrator access required.', 'error');
+      }
+    }
+  }
 }
 
 async function initApp() {
@@ -108,6 +122,7 @@ async function initApp() {
   initGlassmorphism();
   initCustomDropdowns();
   if (typeof initAdmin === 'function') initAdmin();
+  if (typeof initCashFlowReport === 'function') initCashFlowReport();
 
   // Refresh Lucide icons
   if (typeof lucide !== 'undefined') {
@@ -118,6 +133,12 @@ async function initApp() {
 // =============================================
 // NAVIGATION (SPA Router)
 // =============================================
+function getRequestedRoutePage() {
+  const urlPage = new URLSearchParams(window.location.search).get('page');
+  const hashPage = window.location.hash ? window.location.hash.replace(/^#/, '') : '';
+  return (urlPage || hashPage || '').trim();
+}
+
 function initNavigation() {
   const links = document.querySelectorAll('.sidebar-link[data-page]');
 
@@ -137,29 +158,45 @@ function initNavigation() {
     });
   });
 
-  // Restore last visited page
-  const lastPage = localStorage.getItem('bb_last_page') || 'dashboard';
+  // Support direct hash / URL route changes
+  window.addEventListener('hashchange', () => {
+    const hashPage = getRequestedRoutePage();
+    if (hashPage && document.getElementById(`page-${hashPage}`)) {
+      navigateTo(hashPage);
+    }
+  });
+
+  // Restore URL route first, otherwise last visited page
+  const requestedPage = getRequestedRoutePage() || localStorage.getItem('bb_last_page') || 'dashboard';
   
   // Remove the inline style that prevented flash, as JS now takes over
   const initialStyle = document.getElementById('initial-page-style');
   if (initialStyle) initialStyle.remove();
 
-  if (document.getElementById(`page-${lastPage}`)) {
-    navigateTo(lastPage);
+  if (document.getElementById(`page-${requestedPage}`)) {
+    navigateTo(requestedPage);
   } else {
     navigateTo('dashboard');
   }
 }
 
 function navigateTo(page) {
+  // Enforce admin-only access on restricted SPA routes
+  const adminRestricted = new Set(['add-transaction', 'cashflow-report', 'admin']);
+  if (adminRestricted.has(page) && !isAdmin()) {
+    page = 'access-denied';
+  }
+
   const targetPage = document.getElementById(`page-${page}`);
   if (!targetPage) return;
 
   // Prevent flicker/re-navigation if already active
   if (targetPage.classList.contains('active')) return;
 
-  // Save current page state
-  localStorage.setItem('bb_last_page', page);
+  // Save current page state (never persist access-denied as last page)
+  if (page !== 'access-denied') {
+    localStorage.setItem('bb_last_page', page);
+  }
 
   // Update sidebar active state
   document.querySelectorAll('.sidebar-link').forEach(l => l.classList.remove('active'));
@@ -176,14 +213,19 @@ function navigateTo(page) {
   // Update breadcrumb
   const breadcrumbEl = document.getElementById('breadcrumb-current');
   if (breadcrumbEl) {
-    breadcrumbEl.textContent = page.replace(/-/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+    if (page === 'access-denied') {
+      breadcrumbEl.textContent = 'Access Denied';
+    } else if (page === 'cashflow-report') {
+      breadcrumbEl.textContent = 'Cash Flow Report';
+    } else {
+      breadcrumbEl.textContent = page.replace(/-/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+    }
   }
 
-  // Close mobile sidebar
-  const sidebar = document.getElementById('sidebar');
-  const overlay = document.getElementById('sidebar-overlay');
-  sidebar?.classList.remove('active');
-  overlay?.classList.remove('active');
+  // Close mobile sidebar drawer
+  if (typeof closeMobileSidebar === 'function') {
+    closeMobileSidebar();
+  }
 
   // Trigger page-specific data loading
   switch (page) {
@@ -196,6 +238,9 @@ function navigateTo(page) {
       break;
     case 'receipts':
       loadReceipts();
+      break;
+    case 'cashflow-report':
+      if (typeof loadCashFlowReportPage === 'function') loadCashFlowReportPage();
       break;
   }
 
@@ -213,25 +258,77 @@ function navigateTo(page) {
 // =============================================
 // MOBILE SIDEBAR (Drawer only — no push)
 // =============================================
+function closeMobileSidebar() {
+  const sidebar = document.getElementById('sidebar');
+  const overlay = document.getElementById('sidebar-overlay');
+  const toggle = document.getElementById('sidebar-toggle');
+  sidebar?.classList.remove('open');
+  overlay?.classList.remove('active');
+  document.body.classList.remove('sidebar-drawer-open');
+  if (toggle) toggle.setAttribute('aria-expanded', 'false');
+}
+
+function openMobileSidebar() {
+  const sidebar = document.getElementById('sidebar');
+  const overlay = document.getElementById('sidebar-overlay');
+  const toggle = document.getElementById('sidebar-toggle');
+  if (!sidebar) return;
+  sidebar.classList.add('open');
+  overlay?.classList.add('active');
+  document.body.classList.add('sidebar-drawer-open');
+  if (toggle) toggle.setAttribute('aria-expanded', 'true');
+}
+
 function initMobileSidebar() {
   const toggle = document.getElementById('sidebar-toggle');
   const sidebar = document.getElementById('sidebar');
+  const overlay = document.getElementById('sidebar-overlay');
+  const closeBtn = document.getElementById('sidebar-close-btn');
 
   if (!toggle || !sidebar) return;
 
-  // Mobile toggle — slide drawer
-  toggle.addEventListener('click', () => {
-    sidebar.classList.toggle('open');
+  toggle.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (sidebar.classList.contains('open')) {
+      closeMobileSidebar();
+    } else {
+      openMobileSidebar();
+    }
   });
 
-  // Close sidebar when clicking outside on mobile
+  if (closeBtn) {
+    closeBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      closeMobileSidebar();
+    });
+  }
+
+  if (overlay) {
+    overlay.addEventListener('click', () => {
+      closeMobileSidebar();
+    });
+  }
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && sidebar.classList.contains('open')) {
+      closeMobileSidebar();
+    }
+  });
+
+  // Close drawer when clicking outside on mobile
   document.addEventListener('click', (e) => {
-    if (window.innerWidth <= 768) {
+    if (window.innerWidth <= 768 && sidebar.classList.contains('open')) {
       if (!sidebar.contains(e.target) && !toggle.contains(e.target)) {
-        sidebar.classList.remove('open');
+        closeMobileSidebar();
       }
     }
   });
+
+  window.addEventListener('resize', () => {
+    if (window.innerWidth > 768 && sidebar.classList.contains('open')) {
+      closeMobileSidebar();
+    }
+  }, { passive: true });
 }
 
 
@@ -766,7 +863,13 @@ function refreshAllAvatars() {
 // =============================================
 // GLASSMORPHISM MOUSE TRACKING (Proximity Lighting)
 // =============================================
+let glassmorphismInitialized = false;
+let glassmorphismTimerId = null;
+
 function initGlassmorphism() {
+  if (glassmorphismInitialized) return;
+  glassmorphismInitialized = true;
+
   let cards = document.querySelectorAll('.glass-card');
   let isTicking = false;
   let mouseX = 0;
@@ -779,22 +882,26 @@ function initGlassmorphism() {
     });
   }
 
-  // Refresh the card list periodically in case the DOM changes
-  setInterval(() => {
-    cards = document.querySelectorAll('.glass-card');
-    if (window.PondoSyncPerf && window.PondoSyncPerf.isEnabled()) {
+  function syncCardScanTimer(isPerf) {
+    if (isPerf) {
       clearCardGlows();
+      if (glassmorphismTimerId !== null) {
+        clearInterval(glassmorphismTimerId);
+        glassmorphismTimerId = null;
+      }
+    } else if (glassmorphismTimerId === null) {
+      cards = document.querySelectorAll('.glass-card');
+      glassmorphismTimerId = setInterval(() => {
+        if (window.PondoSyncPerf && window.PondoSyncPerf.isEnabled()) return;
+        cards = document.querySelectorAll('.glass-card');
+      }, 1500);
     }
-  }, 1000);
-
-  if (window.PondoSyncPerf && window.PondoSyncPerf.isEnabled()) {
-    clearCardGlows();
   }
 
+  syncCardScanTimer(Boolean(window.PondoSyncPerf && window.PondoSyncPerf.isEnabled()));
+
   window.addEventListener('pondosync-perf-change', (e) => {
-    if (e.detail.enabled) {
-      clearCardGlows();
-    }
+    syncCardScanTimer(Boolean(e.detail && e.detail.enabled));
   });
 
   document.addEventListener('mousemove', (e) => {
@@ -804,17 +911,19 @@ function initGlassmorphism() {
 
     if (!isTicking) {
       requestAnimationFrame(() => {
-        cards.forEach(card => {
-          const rect = card.getBoundingClientRect();
-          const x = mouseX - rect.left;
-          const y = mouseY - rect.top;
-          card.style.setProperty('--mouse-x', `${x}px`);
-          card.style.setProperty('--mouse-y', `${y}px`);
-        });
+        if (!(window.PondoSyncPerf && window.PondoSyncPerf.isEnabled())) {
+          cards.forEach(card => {
+            const rect = card.getBoundingClientRect();
+            const x = mouseX - rect.left;
+            const y = mouseY - rect.top;
+            card.style.setProperty('--mouse-x', `${x}px`);
+            card.style.setProperty('--mouse-y', `${y}px`);
+          });
+        }
         isTicking = false;
       });
       isTicking = true;
     }
-  });
+  }, { passive: true });
 }
 

@@ -113,6 +113,50 @@ function apiUpload(endpoint, formData) {
 }
 
 /**
+ * Authenticated binary download (DOCX / PDF exports)
+ */
+async function apiDownloadBlob(endpoint, options = {}) {
+  const token = localStorage.getItem('bb_token');
+  const headers = {
+    ...(options.headers || {})
+  };
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
+  }
+  if (options.body && typeof options.body === 'string' && !headers['Content-Type']) {
+    headers['Content-Type'] = 'application/json';
+  }
+
+  const response = await fetch(`${API_BASE}${endpoint}`, {
+    method: options.method || 'GET',
+    headers,
+    body: options.body
+  });
+
+  if (response.status === 401) {
+    localStorage.removeItem('bb_token');
+    localStorage.removeItem('bb_user');
+    window.location.href = '/';
+    return null;
+  }
+
+  if (!response.ok) {
+    let msg = 'Download failed.';
+    try {
+      const errData = await response.json();
+      msg = errData.message || errData.errors?.[0]?.msg || msg;
+    } catch {}
+    throw new Error(msg);
+  }
+
+  const disposition = response.headers.get('Content-Disposition') || '';
+  const match = disposition.match(/filename="?([^"]+)"?/i);
+  const filename = match ? match[1] : null;
+  const blob = await response.blob();
+  return { blob, filename };
+}
+
+/**
  * Show toast notification
  */
 function showToast(message, type = 'success') {
@@ -176,4 +220,66 @@ function getCurrentUser() {
 function isAdmin() {
   const user = getCurrentUser();
   return user && user.role === 'admin';
+}
+
+/**
+ * Build compact pagination HTML with a 3-consecutive-page sliding window.
+ * Near the end of totalPages it avoids duplicating the final page button.
+ */
+function buildCompactPaginationHtml({ currentPage, totalPages, onPageExpr }) {
+  if (!totalPages || totalPages <= 1) return '';
+
+  const total = Math.max(1, Number(totalPages) || 1);
+  const cur = Math.max(1, Math.min(Number(currentPage) || 1, total));
+  const clickAttr = (page) => onPageExpr.replace(/__PAGE__/g, String(page));
+
+  let start;
+  let end;
+
+  if (total <= 4) {
+    start = 1;
+    end = total;
+  } else if (cur >= total - 2) {
+    start = total - 2;
+    end = total;
+  } else if (cur <= 2) {
+    start = 1;
+    end = 3;
+  } else {
+    start = cur - 1;
+    end = cur + 1;
+  }
+
+  let html = `
+    <button type="button" class="pagination-btn" ${cur === 1 ? 'disabled' : ''} onclick="${clickAttr(cur - 1)}">
+      <i data-lucide="chevron-left" style="width: 14px; height: 14px;"></i> Previous
+    </button>
+  `;
+
+  for (let i = start; i <= end; i++) {
+    html += `
+      <button type="button" class="pagination-number ${i === cur ? 'active' : ''}" onclick="${clickAttr(i)}">
+        ${i}
+      </button>
+    `;
+  }
+
+  if (end < total) {
+    if (end < total - 1) {
+      html += '<span class="pagination-ellipsis" aria-hidden="true">...</span>';
+    }
+    html += `
+      <button type="button" class="pagination-number ${total === cur ? 'active' : ''}" onclick="${clickAttr(total)}">
+        ${total}
+      </button>
+    `;
+  }
+
+  html += `
+    <button type="button" class="pagination-btn" ${cur === total ? 'disabled' : ''} onclick="${clickAttr(cur + 1)}">
+      Next <i data-lucide="chevron-right" style="width: 14px; height: 14px;"></i>
+    </button>
+  `;
+
+  return html;
 }

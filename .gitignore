@@ -17,6 +17,7 @@ node_modules/
 backend/gen-lang-client-*.json
 
 # Uploads & runtime
+database/backups/
 backend/uploads/receipts/*
 !backend/uploads/receipts/.gitkeep
 backend/uploads/avatars/*

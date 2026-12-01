@@ -90,6 +90,26 @@ function extractQueryParams(message, history = []) {
     }
   }
 
+  const incomeCategoryKeywords = [
+    { key: 'membership fee', label: 'Membership Fee' },
+    { key: 'membership', label: 'Membership Fee' },
+    { key: 'sponsorship', label: 'Sponsorship' },
+    { key: 'sponsor', label: 'Sponsorship' },
+    { key: 'booth income', label: 'Booth Income' },
+    { key: 'booth', label: 'Booth Income' },
+    { key: 'merchandise', label: 'Merchandise' },
+    { key: 'event registration', label: 'Event Registration' },
+    { key: 'beginning balance', label: 'Beginning Balance' },
+    { key: 'donation', label: 'Donation' }
+  ];
+  let explicitIncomeCategory = null;
+  for (const entry of incomeCategoryKeywords) {
+    if (text.includes(entry.key)) {
+      explicitIncomeCategory = entry.label;
+      break;
+    }
+  }
+
   // Explicit instruction for "all transactions"
   const isAskingAllTransactions = 
     text.includes('all transactions') || 
@@ -102,6 +122,7 @@ function extractQueryParams(message, history = []) {
   // If the user explicitly asks for all transactions, clear category filter
   if (isAskingAllTransactions) {
     explicitCategory = null;
+    explicitIncomeCategory = null;
   }
 
   // Check for conversational affirmations ("yes", "oo", "sige", "show all", "proceed")
@@ -164,6 +185,7 @@ function extractQueryParams(message, history = []) {
     years,
     defaultYear,
     explicitCategory,
+    explicitIncomeCategory,
     isAskingAllTransactions,
     isAffirmative,
     lastAssistantReply,
@@ -182,7 +204,7 @@ function extractQueryParams(message, history = []) {
 async function retrieveVerifiedData(params, message) {
   const {
     text, clean, foundMonths, years, defaultYear,
-    explicitCategory, isAskingAllTransactions, isAffirmative,
+    explicitCategory, explicitIncomeCategory, isAskingAllTransactions, isAffirmative,
     lastAssistantReply, lastUserQuery, contextMonth, contextYear,
     matchedEvent, foundQuarters = []
   } = params;
@@ -306,19 +328,21 @@ async function retrieveVerifiedData(params, message) {
     text.includes('transactions') || 
     text.includes('mga transaksyon');
 
-  if (isListQuery && (foundMonths.length > 0 || explicitCategory || matchedEvent || text.includes('transaction') || text.includes('expense') || text.includes('gastos') || text.includes('income'))) {
+  if (isListQuery && (foundMonths.length > 0 || explicitCategory || explicitIncomeCategory || matchedEvent || text.includes('transaction') || text.includes('expense') || text.includes('gastos') || text.includes('income'))) {
     const targetMonth = foundMonths.length > 0 ? foundMonths[0].num : (contextMonth || null);
     const targetYear = years.length > 0 ? years[0] : (contextYear || defaultYear);
 
     let txType = null;
     if ((text.includes('expense') || text.includes('gastos') || text.includes('nagastos')) && !text.includes('income') && !text.includes('kita')) {
       txType = 'expense';
-    } else if ((text.includes('income') || text.includes('kita') || text.includes('pumasok')) && !text.includes('expense') && !text.includes('gastos')) {
+    } else if ((text.includes('income') || text.includes('kita') || text.includes('pumasok') || explicitIncomeCategory) && !text.includes('expense') && !text.includes('gastos') && !explicitCategory) {
       txType = 'income';
     }
 
+    const activeCategoryFilter = isAskingAllTransactions ? null : (explicitCategory || explicitIncomeCategory);
+
     const listData = await financialService.getTransactionList({
-      category: isAskingAllTransactions ? null : explicitCategory,
+      category: activeCategoryFilter,
       month: targetMonth,
       year: targetYear,
       type: txType,
@@ -417,7 +441,17 @@ async function retrieveVerifiedData(params, message) {
     return { intent: 'MONTHLY_REPORT', type: 'report', data: monthlyData };
   }
 
-  // 9. CATEGORY BREAKDOWN
+  // 9. CATEGORY / INCOME BREAKDOWN
+  const asksIncomeBreakdown =
+    explicitIncomeCategory ||
+    ((text.includes('income') || text.includes('kita') || text.includes('revenue')) &&
+      (text.includes('category') || text.includes('categories') || text.includes('source') || text.includes('sources') || text.includes('breakdown') || text.includes('kategorya')));
+
+  if (asksIncomeBreakdown && !explicitCategory) {
+    const incCatData = await financialService.getIncomeAnalysis(explicitIncomeCategory);
+    return { intent: 'INCOME_ANALYSIS', type: 'category', data: incCatData };
+  }
+
   if (text.includes('category') || text.includes('breakdown') || text.includes('kategorya') || explicitCategory) {
     const catData = await financialService.getCategoryAnalysis(explicitCategory);
     return { intent: 'CATEGORY_ANALYSIS', type: 'category', data: catData };
@@ -616,7 +650,7 @@ function getDynamicSuggestions(intent, verifiedResult) {
   if (intent === 'MONTHLY_REPORT') {
     return ['Compare with previous month', 'Expenses by category', 'What was our highest expense?', 'List all transactions'];
   }
-  if (intent === 'CATEGORY_ANALYSIS') {
+  if (intent === 'CATEGORY_ANALYSIS' || intent === 'INCOME_ANALYSIS') {
     return ['Highest expenses', 'Monthly report for October 2025', 'Total balance', 'List all transactions'];
   }
   if (intent === 'HIGHEST_EXPENSE') {
@@ -703,8 +737,8 @@ CONVERSATIONAL RULES:
    - For Date, strictly preserve the exact date string provided in the dataset (YYYY-MM-DD, e.g. 2025-10-02). Do NOT alter the date, shift it by timezones, or change it by a day.
    - Do NOT include a 'Type' column. Income vs Expense is identified by the Amount color and sign.
    - For the Amount column, prefix income amounts with '+' (e.g. +₱911.00) and expense amounts with '-' (e.g. -₱69.00).
-   - For Category, use the real category (e.g. 'Booth Income', 'Supplies', 'Food & Beverages', 'Transportation', 'Membership Fees'). Never label category simply as 'Income'.
-   - For Description, always use the real specific item or transaction description (e.g. 'Bond paper 500s', 'Epson black ink', 'Marker pack'), NEVER repeat the category name in the description. This ensures users and charts can distinguish individual items clearly.
+   - For Category, use the real category (e.g. 'Sponsorship', 'Membership Fee', 'Booth Income', 'Supplies', 'Food & Beverages', 'Transportation'). Never label category simply as 'Income'.
+   - For Description, always use the separate description stored on the transaction (e.g. 'Metaversity (CICS Got Talent: The Ultimate Showdown)', 'BSIT-1101', 'Bond paper 500s'). Never combine Category and Description back into one field or repeat the category name in Description; use '—' if no description is recorded.
    - For Recorded By, ALWAYS output the exact officer name provided in the dataset (from 'recordedBy', 'user_name', or 'logger'). For example, if the record indicates "Janelle P. Salva", output "Janelle P. Salva". NEVER write "Not specified" or "Unknown" when an officer name is provided in the data.
 6. ${languageInstruction}
 7. CRITICAL: NEVER output JSON, code blocks, or markdown backticks for code (no \`\`\`json, \`\`\`javascript, \`\`\`chart, etc.). The frontend automatically creates all charts directly from standard markdown tables. Present your entire response as conversational text, bullet lists, and standard markdown tables. Outputting code blocks or JSON is strictly prohibited.
@@ -1074,6 +1108,32 @@ function buildOfflineReport(intent, data, params, formatPrefs = {}) {
       reportText += noGraphNote;
     }
     return reportText;
+  }
+
+  // Income category analysis
+  if (intent === 'INCOME_ANALYSIS' && data.categories) {
+    if (data.categories.length === 1 && data.topTransactions && data.topTransactions.length > 0) {
+      const cat = data.categories[0];
+      let itemTable = '| Date | Description | Category | Amount | Recorded By |\n| :--- | :--- | :--- | :---: | :--- |\n';
+      for (const tx of data.topTransactions) {
+        itemTable += `| ${tx.date} | ${tx.description || '—'} | ${cat.category} | **+${tx.amountFormatted}** | ${tx.recordedBy || tx.loggedBy || 'Officer'} |\n`;
+      }
+      return `### Income Category: ${cat.category}\n\n` +
+             `• **Total Income:** **${cat.totalFormatted}**\n` +
+             `• **Transaction Count:** **${cat.count}**\n\n` +
+             `#### Records in ${cat.category}\n\n` +
+             `${itemTable}\n` +
+             `All records verified from the PostgreSQL database.`;
+    }
+
+    let incTable = '| Category | Total Amount | % of Income | Transactions |\n| :--- | :--- | :--- | :--- |\n';
+    for (const c of data.categories) {
+      incTable += `| **${c.category}** | ${c.totalFormatted} | ${c.percentage || ''} | ${c.count} |\n`;
+    }
+    return `### Income Breakdown by Category\n\n` +
+           `• **Total Income:** **${data.totalIncomeFormatted}**\n\n` +
+           `${incTable}\n` +
+           `All records verified from the PostgreSQL database.`;
   }
 
   // Category analysis

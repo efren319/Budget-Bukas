@@ -23,12 +23,22 @@
   <script>
     (function() {
       try {
-        if (localStorage.getItem('pondosync_perf_mode') === 'true') {
+        var saved = localStorage.getItem('pondosync_perf_mode');
+        var isMobile = (window.matchMedia && window.matchMedia('(max-width: 768px)').matches) || window.innerWidth <= 768;
+        var prefersReduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        if (isMobile || saved === 'true' || (saved === null && prefersReduced)) {
           document.documentElement.classList.add('performance-mode');
         }
       } catch(e) {}
     })();
-    const lastPage = localStorage.getItem('bb_last_page') || 'dashboard';
+    const _urlPage = new URLSearchParams(window.location.search).get('page')
+      || (window.location.hash ? window.location.hash.replace(/^#/, '') : '');
+    const _rawPage = (_urlPage || localStorage.getItem('bb_last_page') || 'dashboard').trim();
+    let _cachedRole = null;
+    try { _cachedRole = JSON.parse(localStorage.getItem('bb_user') || 'null')?.role || null; } catch(e) {}
+    const lastPage = (['add-transaction', 'cashflow-report', 'admin'].includes(_rawPage) && _cachedRole !== 'admin')
+      ? 'access-denied'
+      : _rawPage;
     document.write(`<style id="initial-page-style">
       .page { display: none; }
       #page-${lastPage} { display: block !important; }
@@ -37,12 +47,19 @@
       .sidebar-link[data-page="${lastPage}"]::before { opacity: 1 !important; }
     </style>`);
   </script>
-  <script src="js/performance-manager.js"></script>
+  <script src="js/performance-manager.js?v=2.1"></script>
 
   <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
   <link rel="dns-prefetch" href="https://cdn.jsdelivr.net">
-  <link rel="modulepreload" href="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js">
   <link rel="preload" href="assets/3d%20models/20%20pesos.glb" as="fetch" crossorigin media="(min-width: 900px)">
+  <script>
+    if (window.matchMedia ? !window.matchMedia('(max-width: 899px)').matches : window.innerWidth >= 900) {
+      var l = document.createElement('link');
+      l.rel = 'modulepreload';
+      l.href = 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js';
+      document.head.appendChild(l);
+    }
+  </script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Outfit:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -61,15 +78,16 @@
     }
   </script>
   <link rel="stylesheet" href="css/variables.css">
-  <link rel="stylesheet" href="css/base.css">
-  <link rel="stylesheet" href="css/layout.css">
-  <link rel="stylesheet" href="css/components.css">
-  <link rel="stylesheet" href="css/dashboard.css?v=3.0">
-  <link rel="stylesheet" href="css/financial-activity.css?v=1.3">
-  <link rel="stylesheet" href="css/animations.css">
+  <link rel="stylesheet" href="css/base.css?v=2.1">
+  <link rel="stylesheet" href="css/layout.css?v=2.1">
+  <link rel="stylesheet" href="css/components.css?v=2.1">
+  <link rel="stylesheet" href="css/dashboard.css?v=3.8">
+  <link rel="stylesheet" href="css/financial-activity.css?v=1.8">
+  <link rel="stylesheet" href="css/animations.css?v=2.1">
   <link rel="stylesheet" href="css/avatar.css">
-  <link rel="stylesheet" href="css/glass-card.css">
+  <link rel="stylesheet" href="css/glass-card.css?v=2.1">
   <link rel="stylesheet" href="css/skeletons.css">
+  <link rel="stylesheet" href="css/cashflow-report.css?v=2.0">
 
 </head>
 <body>
@@ -79,11 +97,17 @@
   </div>
 
   <div class="app-wrapper" id="app-wrapper">
+    <!-- Mobile Drawer Backdrop -->
+    <div class="sidebar-overlay" id="sidebar-overlay" aria-hidden="true"></div>
+
     <!-- ==================== SIDEBAR ==================== -->
-    <aside class="sidebar loading-state" id="sidebar">
+    <aside class="sidebar loading-state" id="sidebar" aria-label="Primary Navigation">
       <div class="sidebar-brand">
         <img src="assets/logos/logo.png" alt="PondoSync" class="sidebar-logo" onerror="this.style.display='none'">
         <img src="assets/logos/logo text.png" alt="PondoSync" class="sidebar-logo-text" onerror="this.style.display='none'">
+        <button type="button" class="sidebar-close-btn" id="sidebar-close-btn" aria-label="Close navigation menu">
+          <i data-lucide="x"></i>
+        </button>
       </div>
 
       <nav class="sidebar-nav">
@@ -111,6 +135,10 @@
           <i data-lucide="plus-circle"></i>
           <span>Add Transaction</span>
         </a>
+        <a href="#" class="sidebar-link admin-only" data-page="cashflow-report" id="nav-cashflow-report" style="display: none;">
+          <i data-lucide="file-spreadsheet"></i>
+          <span>Cash Flow Report</span>
+        </a>
         <a href="#" class="sidebar-link admin-only" data-page="admin" id="nav-admin" style="display: none;">
           <i data-lucide="users"></i>
           <span>Admin Panel</span>
@@ -127,7 +155,7 @@
       <!-- TOP BAR -->
       <header class="topbar" id="topbar">
         <div class="topbar-left">
-          <button class="sidebar-toggle" id="sidebar-toggle" aria-label="Toggle sidebar">
+          <button class="sidebar-toggle" id="sidebar-toggle" aria-label="Toggle navigation menu" aria-controls="sidebar" aria-expanded="false">
             <i data-lucide="menu"></i>
           </button>
           <div class="breadcrumbs">
@@ -137,11 +165,10 @@
           </div>
         </div>
         <div class="topbar-right">
-          <!-- Performance Mode Toggle -->
+          <!-- Performance Mode Toggle (Desktop) -->
           <button type="button" class="topbar-action-btn perf-toggle-btn" id="perf-toggle-btn" role="switch" aria-checked="false" aria-label="Performance Mode">
             <i data-lucide="gauge" class="perf-toggle-icon"></i>
           </button>
-
           <div class="topbar-user loading-state" id="topbar-user-container">
             <div class="topbar-user-info">
               <div class="skeleton skeleton-text" style="width: 80px; height: 0.9rem; margin: 0 0 4px 0;" id="user-name-skeleton"></div>
@@ -247,7 +274,13 @@
       <button class="analytics-tab" data-tab="activity">Financial Activity</button>
     </div>
     <div class="analytics-controls-right">
-      <div class="chart-view-by-selector">
+      <div class="chart-view-by-selector" id="analytics-income-filter-wrap" style="display: none;">
+        <label for="analytics-income-source-filter" class="chart-view-by-label">Category</label>
+        <select id="analytics-income-source-filter" class="chart-view-by-select">
+          <option value="">All Categories</option>
+        </select>
+      </div>
+      <div class="chart-view-by-selector" id="analytics-viewby-wrap">
         <label for="filter-group-by" class="chart-view-by-label">View By</label>
         <select id="filter-group-by" class="chart-view-by-select">
           <option value="day">Daily</option>
@@ -266,6 +299,9 @@
           <span>Line</span>
         </button>
       </div>
+      <button type="button" class="mobile-date-filter-btn" id="mobile-date-filter-btn" aria-label="Open Financial Date Filter" aria-controls="mobile-date-filter-modal" aria-expanded="false" title="Financial Date Filter">
+        <i data-lucide="calendar"></i>
+      </button>
       <!-- Year Selector for Financial Activity Tab -->
       <div class="analytics-year-selector" id="analytics-year-selector" style="display: none;">
         <div class="fa-year-dropdown">
@@ -537,7 +573,8 @@
           </div>
 
           <!-- Financial Date Filter -->
-          <div class="side-card date-filter-card glass-card">
+          <div class="desktop-date-filter-slot" id="desktop-date-filter-slot">
+          <div class="side-card date-filter-card glass-card" id="financial-date-filter-card">
             <div class="glass-glow-bottom"></div>
             <div class="glass-glow-bright"></div>
             <div class="glass-glow-top"></div>
@@ -609,6 +646,7 @@
               </div>
             </div>
           </div>
+          </div> <!-- /desktop-date-filter-slot -->
         </div> <!-- /dashboard-side-content -->
 
       </div> <!-- /dashboard-master-layout -->
@@ -677,12 +715,12 @@
               <div class="add-tx-row two-col">
                 <!-- Left: Category / Source -->
                 <div class="form-group" style="margin-bottom: 0;">
-                  <label id="tx-cat-src-label">Source</label>
+                  <label id="tx-cat-src-label">Category</label>
 
                   <!-- Source dropdown (shown in Income mode) -->
                   <div class="custom-dropdown" id="tx-source-dropdown">
                     <div class="dropdown-trigger tx-input-trigger" id="tx-source-trigger">
-                      <span id="tx-source-display">Select Source</span>
+                      <span id="tx-source-display">Select Category</span>
                       <i data-lucide="chevron-down"></i>
                     </div>
                     <div class="dropdown-menu">
@@ -690,11 +728,12 @@
                         <div class="dropdown-item" data-value="Membership Fee">Membership Fee</div>
                         <div class="dropdown-item" data-value="Sponsorship">Sponsorship</div>
                         <div class="dropdown-item" data-value="Donation">Donation</div>
+                        <div class="dropdown-item" data-value="Booth Income">Booth Income</div>
                         <div class="dropdown-item" data-value="Merchandise / Booth Sales">Merchandise / Booth Sales</div>
                         <div class="dropdown-item" data-value="Event Registration">Event Registration</div>
                         <div class="dropdown-item" data-value="Beginning Balance">Beginning Balance</div>
                         <div class="dropdown-item" data-value="Miscellaneous">Miscellaneous</div>
-                        <div class="dropdown-item" data-value="__custom__">Other (Custom Source)...</div>
+                        <div class="dropdown-item" data-value="__custom__">Other (Custom Category)...</div>
                       </div>
                     </div>
                     <input type="hidden" id="tx-source" required>
@@ -722,9 +761,9 @@
                     <input type="hidden" id="tx-category">
                   </div>
 
-                  <!-- Custom Source Input (revealed if user chooses Custom Source) -->
+                  <!-- Custom Source Input (revealed if user chooses Custom Category in Income mode) -->
                   <div id="tx-source-custom-wrap" class="hidden" style="margin-top: 8px;">
-                    <input type="text" id="tx-source-custom" class="tx-input-field" placeholder="Type custom income source..." style="height: 40px; font-size: 0.82rem;">
+                    <input type="text" id="tx-source-custom" class="tx-input-field" placeholder="Type custom income category..." style="height: 40px; font-size: 0.82rem;">
                   </div>
 
                   <!-- Custom Category Input (revealed if user chooses Custom Category) -->
@@ -772,14 +811,14 @@
                 </div>
               </div>
 
-              <!-- Expense Only Fields (Description + Attach Receipt) -->
-              <div class="expense-only-fields collapsed" id="expense-only-fields">
-                <!-- Description -->
-                <div class="form-group" style="margin-top: 18px; margin-bottom: 0;">
-                  <label for="tx-description">Description (Optional)</label>
-                  <input type="text" id="tx-description" class="tx-input-field" placeholder="Add a short note...">
-                </div>
+              <!-- Description (Available for both Income and Expense) -->
+              <div class="form-group" style="margin-top: 18px; margin-bottom: 0;">
+                <label for="tx-description">Description (Optional)</label>
+                <input type="text" id="tx-description" class="tx-input-field" placeholder="e.g., Metaversity (CICS Got Talent: The Ultimate)">
+              </div>
 
+              <!-- Expense Only Fields (Attach Receipt) -->
+              <div class="expense-only-fields collapsed" id="expense-only-fields">
                 <!-- Attach Receipt -->
                 <div class="form-group" style="margin-top: 18px; margin-bottom: 0;">
                   <label>Attach Receipt (Optional)</label>
@@ -929,7 +968,7 @@
                     <th class="sortable" data-sort="date">Date <i data-lucide="arrow-up-down"></i></th>
                     <th>Type</th>
                     <th class="sortable" data-sort="amount">Amount <i data-lucide="arrow-up-down"></i></th>
-                    <th>Category / Source</th>
+                    <th>Category</th>
                     <th>Description</th>
                     <th class="sortable" data-sort="user_name">Added By <i data-lucide="arrow-up-down"></i></th>
                     <th>Receipt</th>
@@ -1098,7 +1137,7 @@
           </button>
 
           <!-- Right: Status filter + Search -->
-          <div style="display: flex; align-items: center; gap: var(--space-md); flex-wrap: nowrap;">
+          <div class="admin-filters-right">
             <!-- Custom Dropdown for Status Filter -->
             <div class="custom-dropdown" id="admin-filter-status-dropdown" style="width: 230px;">
               <div class="dropdown-trigger" style="padding: 10px 16px; font-size: 0.85rem; height: 42px; border-radius: 8px;">
@@ -1150,6 +1189,7 @@
               </tbody>
             </table>
           </div>
+          <div class="admin-users-cards" id="admin-users-cards" aria-live="polite"></div>
 
           <!-- Pagination always at bottom via margin-top: auto -->
           <div class="pagination-container">
@@ -1157,6 +1197,25 @@
           </div>
         </div>
       </section> <!-- /page-admin -->
+
+      <!-- ==================== PAGE: CASH FLOW REPORT GENERATOR (Admin Only) ==================== -->
+      <section class="page page-cashflow-report" id="page-cashflow-report"></section>
+
+      <!-- ==================== PAGE: ACCESS DENIED ==================== -->
+      <section class="page page-access-denied" id="page-access-denied">
+        <div class="glass-card cf-access-denied-card">
+          <div class="glass-card-content cf-access-denied-body">
+            <div class="cf-access-denied-icon">
+              <i data-lucide="shield-alert"></i>
+            </div>
+            <h2>Access Denied</h2>
+            <p>Administrator privileges are required to view or generate official Cash Flow Reports.</p>
+            <button type="button" class="btn btn-primary" data-goto="dashboard">
+              <i data-lucide="arrow-left"></i> Return to Dashboard
+            </button>
+          </div>
+        </div>
+      </section>
 
 
       </div>
@@ -1505,10 +1564,27 @@
 
   <!-- Global Receipt Modal (Used by both Receipts Page and Transactions Table) -->
   <div class="modal-overlay" id="receipt-modal">
-    <div class="receipt-modal-content" style="background: transparent; border: none; box-shadow: none; max-width: 95vw; max-height: 95vh; padding: 0; display: flex; align-items: center; justify-content: center; overflow: hidden; position: relative;">
-      <button class="receipt-modal-close" id="receipt-modal-close" style="position: absolute; top: -10px; right: -10px; background: rgba(0,0,0,0.6); color: white; border: none; width: 40px; height: 40px; border-radius: 50%; font-size: 1.5rem; cursor: pointer; z-index: 10000; display: flex; align-items: center; justify-content: center; backdrop-filter: blur(4px);">&times;</button>
-      <div class="skeleton skeleton-chart" id="receipt-modal-img-skeleton" style="width: 300px; height: 400px; border-radius: 8px;"></div>
-      <img src="" alt="Receipt" id="receipt-modal-img" style="display: none; max-width: 95vw; max-height: 90vh; object-fit: contain; border-radius: 0;">
+    <div class="receipt-modal-content" style="background: transparent; border: none; box-shadow: none; max-width: min(95vw, calc(100vw - 24px)); max-height: 92vh; padding: 0; display: flex; align-items: center; justify-content: center; overflow: hidden; position: relative;">
+      <button class="receipt-modal-close" id="receipt-modal-close" style="position: absolute; top: 10px; right: 10px; background: rgba(0,0,0,0.72); color: white; border: 1px solid rgba(255,255,255,0.2); width: 40px; height: 40px; border-radius: 50%; font-size: 1.5rem; cursor: pointer; z-index: 10000; display: flex; align-items: center; justify-content: center; backdrop-filter: blur(4px);">&times;</button>
+      <div class="skeleton skeleton-chart" id="receipt-modal-img-skeleton" style="width: min(300px, calc(100vw - 40px)); height: min(400px, 65vh); border-radius: 8px;"></div>
+      <img src="" alt="Receipt" id="receipt-modal-img" style="display: none; max-width: min(95vw, calc(100vw - 24px)); max-height: 88vh; object-fit: contain; border-radius: 8px;">
+    </div>
+  </div>
+
+  <!-- Mobile Financial Date Filter Modal -->
+  <div class="mobile-date-modal" id="mobile-date-filter-modal" role="dialog" aria-modal="true" aria-labelledby="mobile-date-modal-title" aria-hidden="true">
+    <div class="mobile-date-modal-backdrop" id="mobile-date-modal-backdrop"></div>
+    <div class="mobile-date-modal-sheet" id="mobile-date-modal-sheet">
+      <div class="mobile-date-modal-header">
+        <span class="mobile-date-modal-title" id="mobile-date-modal-title">
+          <i data-lucide="calendar"></i>
+          <span>Financial Date Filter</span>
+        </span>
+        <button type="button" class="mobile-date-modal-close" id="mobile-date-modal-close" aria-label="Close Financial Date Filter">
+          <i data-lucide="x"></i>
+        </button>
+      </div>
+      <div class="mobile-date-modal-body" id="mobile-date-modal-body"></div>
     </div>
   </div>
 
@@ -1544,18 +1620,20 @@
   <!-- Scripts -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/cropperjs/1.6.2/cropper.min.js"></script>
   <script src="js/config.js"></script>
-  <script src="js/api.js"></script>
+  <script src="js/api.js?v=2.2"></script>
 
-  <script src="js/app.js"></script>
-  <script src="js/dashboard.js?v=2.8"></script>
-  <script src="js/financial-activity.js?v=1.1"></script>
-  <script src="js/transactions.js"></script>
+  <script src="js/app.js?v=2.1"></script>
+  <script src="js/dashboard.js?v=3.0"></script>
+  <script src="js/financial-activity.js?v=1.3"></script>
+  <script src="js/transactions.js?v=3.1"></script>
   <script src="js/receipts.js"></script>
   <script src="js/chatbot.js"></script>
   <script src="js/cursor-glow.js"></script>
-  <script src="js/admin.js"></script>
+  <script src="js/admin.js?v=2.1"></script>
+  <script src="js/vendor/tiptap-editor.bundle.js?v=1.0"></script>
+  <script src="js/cashflow-report.js?v=2.0"></script>
   <!-- 3D Dashboard Background Script -->
-  <script type="module" src="js/dashboard-3d.js"></script>
+  <script type="module" src="js/dashboard-3d.js?v=2.1"></script>
   <script>
     // Initialize Lucide icons
     lucide.createIcons();

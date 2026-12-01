@@ -28,6 +28,7 @@ let analyticsState = {
   startDate: null,
   endDate: null,
   groupBy: 'month',
+  incomeSource: '',
   data: null
 };
 
@@ -268,7 +269,11 @@ function renderRecentActivity(items) {
   container.innerHTML = items.slice(0, 2).map(item => {
     const isIncome = item.type === 'income';
     const icon = isIncome ? 'trending-up' : 'trending-down';
-    const detail = isIncome ? (item.source || 'Income') : (item.category || 'Expense');
+    const detail = escapeHtml(isIncome ? (item.source || item.category || 'Income') : (item.category || 'Expense'));
+    const cleanDesc = typeof item.description === 'string' ? item.description.trim() : '';
+    const descHtml = cleanDesc
+      ? `<div class="activity-desc" title="${escapeHtml(cleanDesc)}">${escapeHtml(cleanDesc)}</div>`
+      : '<div class="activity-desc empty">No description</div>';
     const sign = isIncome ? '+' : '-';
 
     return `
@@ -278,6 +283,7 @@ function renderRecentActivity(items) {
         </div>
         <div class="activity-info">
           <div class="activity-title">${detail}</div>
+          ${descHtml}
           <div class="activity-date">${formatDate(item.date)}</div>
         </div>
         <span class="activity-amount ${item.type}">${sign}${formatPeso(item.amount)}</span>
@@ -696,6 +702,7 @@ function initAnalytics() {
   calViewYear = now.getFullYear();
   calViewMonth = now.getMonth();
   initFinancialCalendar();
+  initMobileDateFilterModal();
   syncMemberListHeight();
 
   // Tab buttons — instant switching from cached data
@@ -714,9 +721,11 @@ function initAnalytics() {
       const reportsContent = document.getElementById('analytics-reports-content');
       const activityContent = document.getElementById('analytics-activity-content');
       const controlsRight = document.querySelector('.analytics-controls-right');
-      const chartViewBy = document.querySelector('.chart-view-by-selector');
+      const chartViewBy = document.getElementById('analytics-viewby-wrap') || document.querySelector('.chart-view-by-selector:not(#analytics-income-filter-wrap)');
       const chartTypeSel = document.querySelector('.chart-type-selector');
+      const mobileDateBtn = document.getElementById('mobile-date-filter-btn');
       const yearSelector = document.getElementById('analytics-year-selector');
+      const incomeFilterWrap = document.getElementById('analytics-income-filter-wrap');
       const breakdownRow = document.getElementById('analytics-breakdown-row');
 
       const isBreakdownTab = newTab === 'expenses' || newTab === 'income';
@@ -726,33 +735,63 @@ function initAnalytics() {
         if (breakdownRow) breakdownRow.style.display = 'none';
         if (activityContent) activityContent.style.display = 'none';
         if (reportsContent) reportsContent.style.display = 'block';
-        if (controlsRight) controlsRight.style.display = 'none';
+        if (controlsRight) {
+          controlsRight.style.display = '';
+          controlsRight.classList.add('reports-tab-controls');
+        }
+        if (chartViewBy) chartViewBy.style.display = 'none';
+        if (chartTypeSel) chartTypeSel.style.display = 'none';
+        if (incomeFilterWrap) incomeFilterWrap.style.display = 'none';
+        if (yearSelector) yearSelector.style.display = 'none';
+        if (mobileDateBtn) mobileDateBtn.style.display = '';
       } else if (newTab === 'activity') {
         if (chartContent) chartContent.style.display = 'none';
         if (breakdownRow) breakdownRow.style.display = 'none';
         if (reportsContent) reportsContent.style.display = 'none';
         if (activityContent) activityContent.style.display = 'block';
-        if (controlsRight) controlsRight.style.display = 'flex';
+        if (controlsRight) {
+          controlsRight.style.display = 'flex';
+          controlsRight.classList.remove('reports-tab-controls');
+        }
         if (chartViewBy) chartViewBy.style.display = 'none';
         if (chartTypeSel) chartTypeSel.style.display = 'none';
+        if (incomeFilterWrap) incomeFilterWrap.style.display = 'none';
+        if (mobileDateBtn) mobileDateBtn.style.display = 'none';
         if (yearSelector) yearSelector.style.display = 'flex';
       } else {
         if (chartContent) chartContent.style.display = '';
         if (reportsContent) reportsContent.style.display = 'none';
         if (activityContent) activityContent.style.display = 'none';
-        if (controlsRight) controlsRight.style.display = '';
+        if (controlsRight) {
+          controlsRight.style.display = '';
+          controlsRight.classList.remove('reports-tab-controls');
+        }
         if (chartViewBy) chartViewBy.style.display = '';
         if (chartTypeSel) chartTypeSel.style.display = '';
+        if (mobileDateBtn) mobileDateBtn.style.display = '';
+        if (incomeFilterWrap) incomeFilterWrap.style.display = newTab === 'income' ? 'flex' : 'none';
         if (yearSelector) yearSelector.style.display = 'none';
         if (breakdownRow) breakdownRow.style.display = isBreakdownTab ? '' : 'none';
       }
 
+      if (newTab === 'income' && analyticsState.incomeSource) {
+        loadAnalyticsData();
+        return;
+      }
+
       // ── Instant tab switch: re-render from cached data without API call ──
-      if (analyticsState.data) {
+      if (analyticsState.data && !analyticsState.data.selectedIncomeSource) {
         // Update insight text for the new tab
         const data = analyticsState.data;
         if (data.insights) {
           data.insight = data.insights[analyticsState.tab] || data.insights.cashflow;
+        }
+        if (data.topRecords) {
+          data.topRecord = analyticsState.tab === 'expenses'
+            ? data.topRecords.expense
+            : (analyticsState.tab === 'income'
+              ? data.topRecords.income
+              : (data.topRecords.expense || data.topRecords.income));
         }
 
         if (analyticsState.tab === 'activity') {
@@ -926,6 +965,7 @@ function initAnalytics() {
       const groupBySelect = document.getElementById('filter-group-by');
       if (groupBySelect) analyticsState.groupBy = groupBySelect.value;
       loadAnalyticsData();
+      closeMobileDateFilterModal();
     });
   }
 
@@ -938,8 +978,103 @@ function initAnalytics() {
     });
   }
 
+  // Income Category filter change
+  const incomeSourceSelect = document.getElementById('analytics-income-source-filter');
+  if (incomeSourceSelect) {
+    incomeSourceSelect.addEventListener('change', () => {
+      analyticsState.incomeSource = incomeSourceSelect.value;
+      loadAnalyticsData();
+    });
+  }
+
   // Load initial data
   loadAnalyticsData();
+}
+
+// =============================================
+// MOBILE FINANCIAL DATE FILTER MODAL
+// =============================================
+let mobileDateModalBound = false;
+
+function openMobileDateFilterModal() {
+  const modal = document.getElementById('mobile-date-filter-modal');
+  const modalBody = document.getElementById('mobile-date-modal-body');
+  const filterCard = document.getElementById('financial-date-filter-card');
+  const triggerBtn = document.getElementById('mobile-date-filter-btn');
+  if (!modal || !modalBody || !filterCard) return;
+
+  if (filterCard.parentElement !== modalBody) {
+    modalBody.appendChild(filterCard);
+  }
+
+  modal.classList.add('active');
+  modal.setAttribute('aria-hidden', 'false');
+  document.body.classList.add('modal-scroll-locked');
+  if (triggerBtn) triggerBtn.setAttribute('aria-expanded', 'true');
+
+  renderFinancialCalendar();
+  if (typeof lucide !== 'undefined') lucide.createIcons();
+}
+
+function closeMobileDateFilterModal() {
+  const modal = document.getElementById('mobile-date-filter-modal');
+  const desktopSlot = document.getElementById('desktop-date-filter-slot');
+  const filterCard = document.getElementById('financial-date-filter-card');
+  const triggerBtn = document.getElementById('mobile-date-filter-btn');
+
+  hideCalendarTooltip();
+
+  if (desktopSlot && filterCard && filterCard.parentElement !== desktopSlot) {
+    desktopSlot.appendChild(filterCard);
+  }
+
+  if (modal) {
+    modal.classList.remove('active');
+    modal.setAttribute('aria-hidden', 'true');
+  }
+  document.body.classList.remove('modal-scroll-locked');
+  if (triggerBtn) triggerBtn.setAttribute('aria-expanded', 'false');
+}
+
+function initMobileDateFilterModal() {
+  if (mobileDateModalBound) return;
+  mobileDateModalBound = true;
+
+  const triggerBtn = document.getElementById('mobile-date-filter-btn');
+  const closeBtn = document.getElementById('mobile-date-modal-close');
+  const backdrop = document.getElementById('mobile-date-modal-backdrop');
+  const modal = document.getElementById('mobile-date-filter-modal');
+
+  if (triggerBtn) {
+    triggerBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (modal && modal.classList.contains('active')) {
+        closeMobileDateFilterModal();
+      } else {
+        openMobileDateFilterModal();
+      }
+    });
+  }
+
+  if (closeBtn) {
+    closeBtn.addEventListener('click', () => closeMobileDateFilterModal());
+  }
+
+  if (backdrop) {
+    backdrop.addEventListener('click', () => closeMobileDateFilterModal());
+  }
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && modal && modal.classList.contains('active')) {
+      closeMobileDateFilterModal();
+    }
+  });
+
+  window.addEventListener('resize', () => {
+    if (window.innerWidth > 768 && modal && modal.classList.contains('active')) {
+      closeMobileDateFilterModal();
+    }
+  }, { passive: true });
 }
 
 // =============================================
@@ -1234,6 +1369,7 @@ function handleCalendarDateClick(clickedDateStr) {
 }
 
 function showCalendarTooltip(e, dateStr) {
+  if (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) return;
   const act = calendarActivityMap.get(dateStr);
   const tooltipEl = document.getElementById('fin-cal-tooltip');
   if (!tooltipEl) return;
@@ -1270,14 +1406,30 @@ function hideCalendarTooltip() {
   if (tooltipEl) tooltipEl.style.display = 'none';
 }
 
+function syncIncomeSourceFilterOptions(data) {
+  const select = document.getElementById('analytics-income-source-filter');
+  if (!select || !data || !data.breakdown) return;
+  const sources = data.breakdown.allIncomeSources || (data.breakdown.sources || []).map(s => s.name);
+  const currentVal = analyticsState.incomeSource || '';
+  let html = '<option value="">All Categories</option>';
+  sources.forEach(src => {
+    const safe = escapeHtml(src);
+    const isSelected = src.toLowerCase() === currentVal.toLowerCase();
+    html += `<option value="${safe}"${isSelected ? ' selected' : ''}>${safe}</option>`;
+  });
+  select.innerHTML = html;
+}
+
 async function loadAnalyticsData() {
   try {
-    const cacheKey = `${analyticsState.startDate}_${analyticsState.endDate}_${analyticsState.groupBy}`;
+    const activeSource = analyticsState.tab === 'income' ? (analyticsState.incomeSource || '') : '';
+    const cacheKey = `${analyticsState.startDate}_${analyticsState.endDate}_${analyticsState.groupBy}_${activeSource}`;
 
     // Check cache first
     if (analyticsCache.has(cacheKey)) {
       const cached = analyticsCache.get(cacheKey);
       analyticsState.data = cached;
+      syncIncomeSourceFilterOptions(cached);
 
       // Update calendar activity dots with actual database records
       if (cached.calendarActivity) {
@@ -1285,9 +1437,16 @@ async function loadAnalyticsData() {
         renderFinancialCalendar();
       }
 
-      // Update insight for the current tab
+      // Update insight and top record for the current tab
       if (cached.insights) {
         cached.insight = cached.insights[analyticsState.tab] || cached.insights.cashflow;
+      }
+      if (cached.topRecords) {
+        cached.topRecord = analyticsState.tab === 'expenses'
+          ? cached.topRecords.expense
+          : (analyticsState.tab === 'income'
+            ? cached.topRecords.income
+            : (cached.topRecords.expense || cached.topRecords.income));
       }
 
       updateSummaryCards(cached.summary);
@@ -1313,9 +1472,13 @@ async function loadAnalyticsData() {
       groupBy: analyticsState.groupBy,
       tab: analyticsState.tab
     });
+    if (activeSource) {
+      params.set('source', activeSource);
+    }
     const data = await apiGet(`/transactions/dashboard/analytics?${params}`);
     if (!data || !data.success) return;
     analyticsState.data = data.data;
+    syncIncomeSourceFilterOptions(data.data);
 
     // Store in cache
     analyticsCache.set(cacheKey, data.data);
@@ -1647,7 +1810,7 @@ function renderBreakdownChart(breakdown) {
   let items = [];
   if (analyticsState.tab === 'income' && breakdown.sources) {
     items = breakdown.sources;
-    if (titleEl) titleEl.textContent = 'Income Source Breakdown';
+    if (titleEl) titleEl.textContent = 'Income Category Breakdown';
   } else if (breakdown.categories) {
     items = breakdown.categories;
     if (titleEl) titleEl.textContent = 'Expense Category Breakdown';
@@ -1750,18 +1913,26 @@ function renderAnalysisPanel(data) {
       const top = data.breakdown.categories[0];
       metricsHtml += buildMetricRow('tag', 'category', 'Highest Category', top.name, null);
     }
-    if (data.topRecord) {
-      metricsHtml += buildMetricRow('arrow-up-right', 'expense', 'Largest Expense', formatPeso(data.topRecord.amount), null, data.topRecord.label);
+    const topExp = (data.topRecords && data.topRecords.expense) || data.topRecord;
+    if (topExp) {
+      metricsHtml += buildMetricRow('arrow-up-right', 'expense', 'Largest Expense', formatPeso(topExp.amount), null, escapeHtml(topExp.label));
     }
   } else if (analyticsState.tab === 'income') {
     metricsHtml = buildMetricRow('trending-up', 'income', 'Total Income', formatPeso(data.summary.totalIncome), data.comparison.incomeChange);
     
     if (data.breakdown && data.breakdown.sources && data.breakdown.sources.length > 0) {
       const top = data.breakdown.sources[0];
-      metricsHtml += buildMetricRow('star', 'source', 'Highest Source', top.name, null);
+      const catLabel = data.selectedIncomeSource ? 'Selected Category' : 'Highest Category';
+      metricsHtml += buildMetricRow('star', 'source', catLabel, escapeHtml(top.name), null);
     }
-    if (data.topRecord) {
-      metricsHtml += buildMetricRow('arrow-up-right', 'income', 'Largest Income', formatPeso(data.topRecord.amount), null, data.topRecord.label);
+    const topInc = (data.topRecords && data.topRecords.income) || data.topRecord;
+    if (topInc) {
+      const topCat = topInc.source || topInc.label || 'Income';
+      const topDesc = typeof topInc.description === 'string' && topInc.description.trim()
+        ? topInc.description.trim()
+        : 'No description';
+      const topSub = `${topCat} — ${topDesc}`;
+      metricsHtml += buildMetricRow('arrow-up-right', 'income', 'Largest Income', formatPeso(topInc.amount), null, escapeHtml(topSub));
     }
   }
 
@@ -1839,6 +2010,32 @@ function renderReportsContent(data) {
     observations.push('No transactions recorded in this period.');
   }
 
+  const startBound = analyticsState.startDate || '';
+  const endBound = analyticsState.endDate || '';
+  const periodRecords = (data.calendarActivity || [])
+    .filter(tx => (!startBound || tx.date >= startBound) && (!endBound || tx.date <= endBound))
+    .slice()
+    .sort((a, b) => (b.date !== a.date ? b.date.localeCompare(a.date) : b.id - a.id));
+
+  const txRowsHtml = periodRecords.length > 0
+    ? periodRecords.map(tx => {
+        const isInc = tx.type === 'income';
+        const catText = escapeHtml(isInc ? (tx.source || tx.category || 'Income') : (tx.category || 'Expense'));
+        const cleanDesc = typeof tx.description === 'string' ? tx.description.trim() : '';
+        const descText = cleanDesc ? escapeHtml(cleanDesc) : '<span class="tx-desc-empty">No description</span>';
+        const amtPrefix = isInc ? '+' : '-';
+        return `
+          <tr>
+            <td>${formatDate(tx.date)}</td>
+            <td><span class="type-badge ${tx.type}">${tx.type}</span></td>
+            <td>${catText}</td>
+            <td>${descText}</td>
+            <td class="reports-tx-amount ${tx.type}">${amtPrefix}${formatPeso(tx.amount)}</td>
+          </tr>
+        `;
+      }).join('')
+    : '<tr><td colspan="5" style="text-align:center;color:var(--text-muted);padding:16px;">No transactions recorded in this period.</td></tr>';
+
   bodyEl.innerHTML = `
     <div class="reports-summary-grid">
       <div class="reports-summary-item">
@@ -1860,12 +2057,29 @@ function renderReportsContent(data) {
         ${observations.map(o => `<li>${o}</li>`).join('')}
       </ul>
     </div>
+    <div class="reports-tx-section">
+      <h4>Transaction Breakdown (${periodRecords.length})</h4>
+      <div class="reports-tx-table-wrap">
+        <table class="reports-tx-table">
+          <thead>
+            <tr>
+              <th>Date</th>
+              <th>Type</th>
+              <th>Category</th>
+              <th>Description</th>
+              <th>Amount</th>
+            </tr>
+          </thead>
+          <tbody>${txRowsHtml}</tbody>
+        </table>
+      </div>
+    </div>
     <div class="analysis-insight">
       <div class="analysis-insight-header">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
         <span>Summary</span>
       </div>
-      <p class="analysis-insight-text">${data.insight || 'No data available.'}</p>
+      <p class="analysis-insight-text">${escapeHtml(data.insight || 'No data available.')}</p>
     </div>
   `;
 
@@ -2250,7 +2464,11 @@ function renderRecentTransactions(data) {
 
   let html = '';
   items.forEach(tx => {
-    const label = escapeHtml(tx.label || tx.source || tx.category || tx.description || 'Transaction');
+    const catLabel = escapeHtml(tx.source || tx.label || tx.category || 'Transaction');
+    const cleanDesc = typeof tx.description === 'string' ? tx.description.trim() : '';
+    const descHtml = cleanDesc
+      ? `<span class="analysis-recent-desc" title="${escapeHtml(cleanDesc)}">${escapeHtml(cleanDesc)}</span>`
+      : '<span class="analysis-recent-desc empty">No description</span>';
     const amount = parseFloat(tx.amount || 0);
     const dateStr = tx.date ? formatDate(tx.date) : '';
     const colorClass = analyticsState.tab === 'income' ? 'recent-income' : 'recent-expense';
@@ -2258,7 +2476,8 @@ function renderRecentTransactions(data) {
     html += `
       <div class="analysis-recent-item">
         <div class="analysis-recent-left">
-          <span class="analysis-recent-label">${label}</span>
+          <span class="analysis-recent-label">${catLabel}</span>
+          ${descHtml}
           <span class="analysis-recent-date">${dateStr}</span>
         </div>
         <span class="analysis-recent-amount ${colorClass}">${formatPeso(amount)}</span>

@@ -33,7 +33,7 @@ function initTransactionForm() {
     displayId: 'tx-source-display',
     customWrapId: 'tx-source-custom-wrap',
     customInputId: 'tx-source-custom',
-    customLabel: 'Custom Source'
+    customLabel: 'Custom Category'
   });
 
   bindCustomSelectWithOther({
@@ -169,18 +169,20 @@ function toggleTypeFields(type) {
   const catDropdown = document.getElementById('tx-category-dropdown');
   const customSrcWrap = document.getElementById('tx-source-custom-wrap');
   const customCatWrap = document.getElementById('tx-category-custom-wrap');
+  const descInput = document.getElementById('tx-description');
   const expenseOnly = document.getElementById('expense-only-fields');
 
   if (type === 'income') {
     if (incomeBtn) incomeBtn.classList.add('active');
     if (expenseBtn) expenseBtn.classList.remove('active');
-    if (label) label.textContent = 'Source';
+    if (label) label.textContent = 'Category';
     if (srcDropdown) srcDropdown.classList.remove('hidden');
     if (catDropdown) catDropdown.classList.add('hidden');
     if (customCatWrap) customCatWrap.classList.add('hidden');
     if (customSrcWrap && srcDropdown?.querySelector('.dropdown-item[data-value="__custom__"]')?.classList.contains('selected')) {
       customSrcWrap.classList.remove('hidden');
     }
+    if (descInput) descInput.placeholder = 'e.g., Metaversity (CICS Got Talent: The Ultimate)';
     if (expenseOnly) expenseOnly.classList.add('collapsed');
   } else {
     if (expenseBtn) expenseBtn.classList.add('active');
@@ -192,6 +194,7 @@ function toggleTypeFields(type) {
     if (customCatWrap && catDropdown?.querySelector('.dropdown-item[data-value="__custom__"]')?.classList.contains('selected')) {
       customCatWrap.classList.remove('hidden');
     }
+    if (descInput) descInput.placeholder = 'Add a short note...';
     if (expenseOnly) expenseOnly.classList.remove('collapsed');
   }
 
@@ -221,10 +224,14 @@ async function handleTransactionSubmit(e) {
     return;
   }
 
+  const descEl = document.getElementById('tx-description');
+  const cleanDescription = descEl ? (descEl.value.trim() || null) : null;
+
   const payload = {
     type,
     amount: amountVal,
-    date: dateVal
+    date: dateVal,
+    description: cleanDescription
   };
 
   if (type === 'income') {
@@ -234,7 +241,7 @@ async function handleTransactionSubmit(e) {
       ? sourceHidden.value.trim()
       : (customInput ? customInput.value.trim() : '');
     if (!srcVal) {
-      showToast('Please select or enter the income source', 'error');
+      showToast('Please select or enter the income category', 'error');
       return;
     }
     payload.source = srcVal;
@@ -249,8 +256,6 @@ async function handleTransactionSubmit(e) {
       return;
     }
     payload.category = catVal;
-    const descEl = document.getElementById('tx-description');
-    payload.description = descEl ? descEl.value.trim() : null;
   }
 
   const origBtnContent = btn ? btn.innerHTML : '';
@@ -281,7 +286,11 @@ async function handleTransactionSubmit(e) {
     }
 
     resetTransactionForm();
+    if (typeof analyticsCache !== 'undefined' && analyticsCache && typeof analyticsCache.clear === 'function') {
+      analyticsCache.clear();
+    }
     if (typeof loadDashboardData === 'function') loadDashboardData();
+    if (typeof loadAnalyticsData === 'function') loadAnalyticsData();
     if (typeof loadRecords === 'function') loadRecords(1);
   } catch (error) {
     showToast(error.message || 'Error saving transaction', 'error');
@@ -347,8 +356,8 @@ function resetTransactionForm() {
     displayId: 'tx-source-display',
     customWrapId: 'tx-source-custom-wrap',
     customInputId: 'tx-source-custom',
-    customLabel: 'Custom Source',
-    defaultDisplay: 'Select Source',
+    customLabel: 'Custom Category',
+    defaultDisplay: 'Select Category',
     value: ''
   });
 
@@ -400,8 +409,8 @@ function editTransaction(id) {
         displayId: 'tx-source-display',
         customWrapId: 'tx-source-custom-wrap',
         customInputId: 'tx-source-custom',
-        customLabel: 'Custom Source',
-        defaultDisplay: 'Select Source',
+        customLabel: 'Custom Category',
+        defaultDisplay: 'Select Category',
         value: tx.source || ''
       });
     } else {
@@ -415,9 +424,10 @@ function editTransaction(id) {
         defaultDisplay: 'Select Category',
         value: tx.category || ''
       });
-      const descInput = document.getElementById('tx-description');
-      if (descInput) descInput.value = tx.description || '';
     }
+
+    const descInput = document.getElementById('tx-description');
+    if (descInput) descInput.value = tx.description || '';
 
     // Show edit banner
     const banner = document.getElementById('edit-mode-banner');
@@ -435,8 +445,12 @@ async function deleteTransaction(id) {
   try {
     await apiDelete(`/transactions/${id}`);
     showToast('Transaction deleted');
+    if (typeof analyticsCache !== 'undefined' && analyticsCache && typeof analyticsCache.clear === 'function') {
+      analyticsCache.clear();
+    }
     loadRecords();
     loadDashboardData();
+    if (typeof loadAnalyticsData === 'function') loadAnalyticsData();
   } catch (error) {
     showToast(error.message, 'error');
   }
@@ -520,10 +534,74 @@ function initReceiptUpload() {
 let currentRecordsSort = 'date';
 let currentRecordsOrder = 'desc';
 let recordsRequestSeq = 0;
+let recordsDescResizeObserver = null;
+let lastRecordsTableWidth = 0;
+
+/**
+ * Detect visually truncated descriptions in the Records table and attach the shared
+ * chatbot hover modal trigger (.chat-desc-truncate + info icon) only where text is cut.
+ */
+function syncRecordsDescTruncation() {
+  const tbody = document.getElementById('records-tbody');
+  if (!tbody || tbody.offsetParent === null) return;
+
+  const wraps = tbody.querySelectorAll('.records-desc-wrap[data-raw-desc]');
+  if (!wraps.length) return;
+
+  let needsIcons = false;
+
+  // Reset all wraps to plain state in one batch before measuring layout
+  wraps.forEach(wrap => {
+    wrap.classList.remove('chat-desc-truncate', 'records-desc-truncated');
+    wrap.removeAttribute('data-full-desc');
+    wrap.removeAttribute('title');
+    wrap.querySelectorAll('.chat-desc-info-icon').forEach(icon => icon.remove());
+  });
+
+  // Measure natural text overflow cleanly
+  const truncatedWraps = [];
+  wraps.forEach(wrap => {
+    const textEl = wrap.querySelector('.records-desc-text');
+    if (textEl && textEl.scrollWidth > textEl.clientWidth + 1) {
+      truncatedWraps.push(wrap);
+    }
+  });
+
+  // Apply chatbot-style truncation trigger + info icon to cut rows
+  truncatedWraps.forEach(wrap => {
+    wrap.classList.add('chat-desc-truncate', 'records-desc-truncated');
+    wrap.dataset.fullDesc = wrap.dataset.rawDesc || '';
+    wrap.title = 'Click or hover to view full description';
+    const icon = document.createElement('i');
+    icon.setAttribute('data-lucide', 'info');
+    icon.className = 'chat-desc-info-icon';
+    wrap.appendChild(icon);
+    needsIcons = true;
+  });
+
+  if (needsIcons && typeof lucide !== 'undefined') {
+    lucide.createIcons();
+  }
+}
 
 function initRecords() {
   // Initialize Custom Date Range Picker dropdown
   initDateRangePicker();
+
+  // Re-evaluate cut descriptions when Records page becomes visible or resizes
+  const recordsTable = document.getElementById('records-table');
+  if (recordsTable && typeof ResizeObserver !== 'undefined' && !recordsDescResizeObserver) {
+    recordsDescResizeObserver = new ResizeObserver((entries) => {
+      const width = Math.round(entries[0]?.contentRect?.width || 0);
+      if (width > 0 && width !== lastRecordsTableWidth) {
+        lastRecordsTableWidth = width;
+        syncRecordsDescTruncation();
+      } else if (width === 0) {
+        lastRecordsTableWidth = 0;
+      }
+    });
+    recordsDescResizeObserver.observe(recordsTable);
+  }
 
   // Instant filter on Type dropdown change
   const typeFilterInput = document.getElementById('filter-type');
@@ -607,10 +685,19 @@ async function loadRecords(page = 1, sort = currentRecordsSort, order = currentR
     if (records.length === 0) {
       tbody.innerHTML = '<tr><td colspan="8" class="empty-state">No records found</td></tr>';
     } else {
+      const esc = typeof escapeHtml === 'function'
+        ? escapeHtml
+        : (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
       tbody.classList.add('content-fade-in');
       tbody.innerHTML = records.map(r => {
-        const detail = r.type === 'income' ? (r.source || '—') : (r.category || '—');
-        const desc = r.description || '—';
+        const rawCategory = r.type === 'income' ? (r.source || r.category || '—') : (r.category || '—');
+        const cleanDesc = typeof r.description === 'string' ? r.description.trim() : '';
+        const detail = esc(rawCategory);
+        const desc = esc(cleanDesc);
+        const descCellHtml = cleanDesc
+          ? `<td class="records-desc-cell"><span class="records-desc-wrap" data-raw-desc="${desc}"><span class="records-desc-text">${desc}</span></span></td>`
+          : `<td class="records-desc-cell tx-desc-empty">No description</td>`;
+        const userName = esc(r.user_name || '—');
         const officerActions = isAdmin() ? `
           <div class="action-buttons">
             <button class="btn-icon" onclick="editTransaction(${r.id})" title="Edit">
@@ -631,9 +718,9 @@ async function loadRecords(page = 1, sort = currentRecordsSort, order = currentR
             <td>${formatDate(r.date)}</td>
             <td><span class="type-badge ${r.type}">${r.type}</span></td>
             <td style="font-weight:600">${formatPeso(r.amount)}</td>
-            <td>${detail}</td>
-            <td style="max-width:200px;overflow:hidden;text-overflow:ellipsis">${desc}</td>
-            <td>${r.user_name || '—'}</td>
+            <td title="${detail}" style="overflow:hidden;text-overflow:ellipsis">${detail}</td>
+            ${descCellHtml}
+            <td>${userName}</td>
             <td>${receiptBtn}</td>
             <td class="col-actions">${officerActions}</td>
           </tr>
@@ -645,6 +732,7 @@ async function loadRecords(page = 1, sort = currentRecordsSort, order = currentR
     renderPagination(pagination, sort, order);
 
     if (typeof lucide !== 'undefined') lucide.createIcons();
+    syncRecordsDescTruncation();
   } catch (error) {
     if (reqId !== recordsRequestSeq) return;
     tbody.innerHTML = '<tr><td colspan="8" class="empty-state">Error loading records</td></tr>';
@@ -661,30 +749,11 @@ function renderPagination(pagination, sort, order) {
     return;
   }
 
-  const currentPage = pagination.page;
-
-  let html = `
-    <button class="pagination-btn" ${currentPage === 1 ? 'disabled' : ''} onclick="loadRecords(${currentPage - 1}, '${sort}', '${order}')">
-      <i data-lucide="chevron-left" style="width: 14px; height: 14px;"></i> Previous
-    </button>
-  `;
-
-  for (let i = 1; i <= totalPages; i++) {
-    const isActive = i === currentPage;
-    html += `
-      <button class="pagination-number ${isActive ? 'active' : ''}" onclick="loadRecords(${i}, '${sort}', '${order}')">
-        ${i}
-      </button>
-    `;
-  }
-
-  html += `
-    <button class="pagination-btn" ${currentPage === totalPages ? 'disabled' : ''} onclick="loadRecords(${currentPage + 1}, '${sort}', '${order}')">
-      Next <i data-lucide="chevron-right" style="width: 14px; height: 14px;"></i>
-    </button>
-  `;
-
-  container.innerHTML = html;
+  container.innerHTML = buildCompactPaginationHtml({
+    currentPage: pagination.page,
+    totalPages,
+    onPageExpr: `loadRecords(__PAGE__, '${sort}', '${order}')`
+  });
   if (typeof lucide !== 'undefined') lucide.createIcons();
 }
 
