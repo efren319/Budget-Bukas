@@ -14,6 +14,45 @@
   let pendingEdit = null; // { type: 'fullpage' | 'widget', row, widgetWrapper, text }
   let formatPrefs = { graph: false, table: true, overview: true }; // '+' toggle menu preferences
 
+  function autoResizeInput(el) {
+    if (!el || el.tagName !== 'TEXTAREA') return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 140)}px`;
+  }
+
+  function syncGreetingName() {
+    const nameEl = document.getElementById('ai-greeting-name');
+    if (!nameEl) return;
+    let firstName = '';
+    try {
+      const stored = JSON.parse(localStorage.getItem('bb_user') || 'null');
+      if (stored && stored.name) {
+        firstName = String(stored.name).trim().split(/\s+/)[0] || '';
+      }
+    } catch (_) {}
+    if (!firstName) {
+      const topName = document.getElementById('topbar-user-name')?.textContent?.trim();
+      if (topName) firstName = topName.split(/\s+/)[0];
+    }
+    nameEl.textContent = firstName || 'Member';
+  }
+
+  function resetFullPageChat() {
+    cancelEdit();
+    chatStarted = false;
+    chatHistory = [];
+    const container = document.getElementById('ai-messages-scroll');
+    if (container) container.innerHTML = '';
+    const emptyState = document.getElementById('ai-empty-state');
+    const activeChat = document.getElementById('ai-chat-active');
+    if (emptyState) emptyState.classList.remove('hidden');
+    if (activeChat) activeChat.classList.add('hidden');
+    syncGreetingName();
+    if (typeof lucide !== 'undefined') lucide.createIcons();
+    const emptyInput = document.getElementById('ai-input-field-empty');
+    if (emptyInput) emptyInput.focus();
+  }
+
   function cancelEdit() {
     if (!pendingEdit) return;
     const banner = document.getElementById('ai-edit-banner');
@@ -23,8 +62,8 @@
     const emptyInput = document.getElementById('ai-input-field-empty');
     const widgetInput = document.getElementById('chat-widget-input-field');
 
-    if (activeInput) activeInput.value = '';
-    if (emptyInput) emptyInput.value = '';
+    if (activeInput) { activeInput.value = ''; autoResizeInput(activeInput); }
+    if (emptyInput) { emptyInput.value = ''; autoResizeInput(emptyInput); }
     if (widgetInput) widgetInput.value = '';
 
     pendingEdit = null;
@@ -98,9 +137,18 @@
   }
 
   function initChatbot() {
-    // ---- Full-page chatbot ----
+    // ---- Personalized Greeting & Full-page chatbot ----
+    syncGreetingName();
     bindInput('ai-input-field-empty', 'ai-send-empty');
     bindInput('ai-input-field-active', 'ai-send-active');
+
+    const newChatBtn = document.getElementById('ai-new-chat-btn');
+    if (newChatBtn) {
+      newChatBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        resetFullPageChat();
+      });
+    }
 
     // ---- AI Mode Toggles ----
     initAIModeToggles();
@@ -114,12 +162,28 @@
     // ---- Transaction Description Hover Modal ----
     initDescHoverModal();
 
-    // Suggestion chips (empty state grid + followup chips)
+    // Empty-state prompt suggestions: paste into textbox so user can customize before sending
     document.addEventListener('click', (e) => {
-      const chip = e.target.closest('.ai-suggest-chip, .ai-followup-chip');
-      if (!chip) return;
-      const query = chip.dataset.query;
-      if (query) handleFullPageSend(query);
+      const suggestBtn = e.target.closest('.ai-suggest-chip');
+      if (suggestBtn) {
+        const query = suggestBtn.dataset.query;
+        const emptyInput = document.getElementById('ai-input-field-empty');
+        if (query && emptyInput) {
+          emptyInput.value = query;
+          autoResizeInput(emptyInput);
+          emptyInput.focus();
+          try {
+            emptyInput.setSelectionRange(query.length, query.length);
+          } catch (_) {}
+        }
+        return;
+      }
+
+      const followupBtn = e.target.closest('.ai-followup-chip');
+      if (followupBtn) {
+        const query = followupBtn.dataset.query;
+        if (query) handleFullPageSend(query);
+      }
     });
 
     // ChatGPT-Style Code Block Copy Button
@@ -359,13 +423,10 @@
       container.innerHTML = activeFormats.map(fmt => {
         const meta = formatMeta[fmt] || { label: fmt, icon: 'check' };
         return `
-          <div class="ai-format-tag" data-format="${escapeAttr(fmt)}">
+          <button type="button" class="ai-format-tag" data-format="${escapeAttr(fmt)}" title="Click to toggle off ${escapeAttr(meta.label)}" aria-label="Toggle off ${escapeAttr(meta.label)}">
             <i data-lucide="${escapeAttr(meta.icon)}" class="ai-format-tag-icon"></i>
             <span class="ai-format-tag-label">${escapeHTML(meta.label)}</span>
-            <button type="button" class="ai-format-tag-remove" data-format="${escapeAttr(fmt)}" title="Remove ${escapeAttr(meta.label)} from response" aria-label="Remove ${escapeAttr(meta.label)}">
-              <i data-lucide="x"></i>
-            </button>
-          </div>
+          </button>
         `;
       }).join('');
     });
@@ -444,12 +505,12 @@
       renderActiveFormatTags();
     }
 
-    // Handle tag '×' removal click
-    function handleTagRemoval(e) {
-      const removeBtn = e.target.closest('.ai-format-tag-remove');
-      if (!removeBtn) return;
+    // Handle clicking a selected tool tag to toggle it off
+    function handleTagToggleOff(e) {
+      const tagBtn = e.target.closest('.ai-format-tag');
+      if (!tagBtn) return;
       e.stopPropagation();
-      const fmt = removeBtn.dataset.format;
+      const fmt = tagBtn.dataset.format;
       if (!fmt) return;
 
       formatPrefs[fmt] = false;
@@ -463,7 +524,7 @@
     }
 
     tagContainers.forEach(tagEl => {
-      tagEl.addEventListener('click', handleTagRemoval);
+      tagEl.addEventListener('click', handleTagToggleOff);
     });
 
     // Listen for checkbox changes
@@ -492,20 +553,25 @@
     const btn   = document.getElementById(btnId);
     if (!input || !btn) return;
 
-    btn.addEventListener('click', () => {
+    const submit = () => {
       const msg = input.value.trim();
-      if (msg) { input.value = ''; handleFullPageSend(msg); }
-    });
+      if (!msg) return;
+      input.value = '';
+      autoResizeInput(input);
+      handleFullPageSend(msg);
+    };
+
+    input.addEventListener('input', () => autoResizeInput(input));
+    btn.addEventListener('click', submit);
 
     input.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
         cancelEdit();
         return;
       }
-      if (e.key === 'Enter') {
+      if (e.key === 'Enter' && !e.shiftKey) {
         e.preventDefault();
-        const msg = input.value.trim();
-        if (msg) { input.value = ''; handleFullPageSend(msg); }
+        submit();
       }
     });
   }
@@ -596,15 +662,8 @@
       hoverModalEl = document.createElement('div');
       hoverModalEl.id = 'chat-desc-hover-modal';
       hoverModalEl.className = 'chat-desc-hover-modal';
-      hoverModalEl.innerHTML = `
-        <div class="chat-desc-modal-header">
-          <i data-lucide="file-text"></i>
-          <span>Full Description</span>
-        </div>
-        <div class="chat-desc-modal-body" id="chat-desc-modal-text"></div>
-      `;
+      hoverModalEl.innerHTML = `<div class="chat-desc-modal-body" id="chat-desc-modal-text"></div>`;
       document.body.appendChild(hoverModalEl);
-      if (typeof lucide !== 'undefined') lucide.createIcons();
     }
 
     document.addEventListener('mouseover', (e) => {
@@ -666,9 +725,9 @@
     const modalHeight = hoverModalEl.offsetHeight || 75;
 
     // Prefer above target, fallback below if near top
-    let top = rect.top - modalHeight - 10;
+    let top = rect.top - modalHeight - 6;
     if (top < 12) {
-      top = rect.bottom + 10;
+      top = rect.bottom + 6;
     }
     if (top + modalHeight > window.innerHeight - 12) {
       top = window.innerHeight - modalHeight - 12;
@@ -1427,6 +1486,7 @@
     const observer = new MutationObserver(() => {
       const chatbotPage = document.getElementById('page-chatbot');
       if (chatbotPage && chatbotPage.classList.contains('active')) {
+        syncGreetingName();
         fab.classList.add('hidden');
         // Also hide widget when on chatbot page
         const widget = document.getElementById('chat-widget');

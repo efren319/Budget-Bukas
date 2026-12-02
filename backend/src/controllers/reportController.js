@@ -28,6 +28,7 @@ async function ensureReportSchema() {
         start_date DATE DEFAULT NULL,
         end_date DATE DEFAULT NULL,
         event_filter VARCHAR(255) DEFAULT NULL,
+        file_name VARCHAR(255) DEFAULT NULL,
         selected_transaction_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
         selected_sections JSONB NOT NULL DEFAULT '{}'::jsonb,
         signatories JSONB NOT NULL DEFAULT '{}'::jsonb,
@@ -43,11 +44,13 @@ async function ensureReportSchema() {
       )
     `);
     await pool.query('ALTER TABLE cash_flow_reports ADD COLUMN IF NOT EXISTS created_by_name VARCHAR(150) DEFAULT NULL');
+    await pool.query('ALTER TABLE cash_flow_reports ADD COLUMN IF NOT EXISTS file_name VARCHAR(255) DEFAULT NULL');
     await pool.query("ALTER TABLE cash_flow_reports ADD COLUMN IF NOT EXISTS selected_transaction_ids JSONB NOT NULL DEFAULT '[]'::jsonb");
     await pool.query('ALTER TABLE cash_flow_reports ALTER COLUMN start_date DROP NOT NULL');
     await pool.query('ALTER TABLE cash_flow_reports ALTER COLUMN end_date DROP NOT NULL');
     await pool.query('CREATE INDEX IF NOT EXISTS idx_cash_flow_reports_status ON cash_flow_reports (status)');
     await pool.query('CREATE INDEX IF NOT EXISTS idx_cash_flow_reports_updated_at ON cash_flow_reports (updated_at DESC)');
+    await pool.query("CREATE UNIQUE INDEX IF NOT EXISTS uq_cash_flow_reports_file_name_lower ON cash_flow_reports (LOWER(TRIM(file_name))) WHERE file_name IS NOT NULL AND TRIM(file_name) <> ''");
   } catch (err) {
     console.warn('Cash flow report schema check note:', err.message);
   }
@@ -107,11 +110,55 @@ async function getMetadata(req, res) {
   }
 }
 
+async function validateUniqueReportFileName(rawFileName, rawTitle, excludeId = null) {
+  if (rawFileName === undefined) {
+    return { ok: true, fileName: null };
+  }
+  const cleanFile = String(rawFileName || '').trim();
+  const cleanTitle = String(rawTitle || '').trim();
+
+  if (!cleanFile) {
+    return { ok: false, status: 400, message: 'Report File Name is required.' };
+  }
+  if (cleanFile.length > 255) {
+    return { ok: false, status: 400, message: 'Report File Name must not exceed 255 characters.' };
+  }
+  if (cleanTitle && cleanFile.toLowerCase() === cleanTitle.toLowerCase()) {
+    return {
+      ok: false,
+      status: 400,
+      message: 'Report File Name must differ from Report Title so saved reports remain unique in history.',
+    };
+  }
+
+  const [dupRows] = await pool.query(`
+    SELECT id
+    FROM cash_flow_reports
+    WHERE (
+      (file_name IS NOT NULL AND LOWER(TRIM(file_name)) = LOWER(?))
+      OR (file_name IS NULL AND LOWER(TRIM(title)) = LOWER(?))
+    )
+    AND (?::int IS NULL OR id <> ?)
+    LIMIT 1
+  `, [cleanFile, cleanFile, excludeId, excludeId]);
+
+  if (dupRows.length > 0) {
+    return {
+      ok: false,
+      status: 409,
+      message: `A report named "${cleanFile}" already exists. Please use a unique file name.`,
+    };
+  }
+
+  return { ok: true, fileName: cleanFile };
+}
+
 async function fetchSavedReportById(reportId) {
   const [rows] = await pool.query(`
     SELECT
       r.id,
       r.title,
+      r.file_name,
       TO_CHAR(r.report_date, 'YYYY-MM-DD') AS report_date,
       TO_CHAR(r.start_date, 'YYYY-MM-DD') AS start_date,
       TO_CHAR(r.end_date, 'YYYY-MM-DD') AS end_date,
@@ -151,18 +198,15 @@ async function generatePreview(req, res) {
       endDate = null,
       eventFilter = '',
       customGroupHeading = '',
+      pageSize = 'folio',
       sections = {},
       signatories = {},
+      beginningReconciliation = null,
       cashReconciliation = {},
     } = req.body;
 
     if (startDate && endDate && startDate > endDate) {
       return res.status(400).json({ success: false, message: 'Start date cannot be after end date.' });
-    }
-
-    const hasIds = Array.isArray(selectedTransactionIds) && selectedTransactionIds.length > 0;
-    if (!hasIds && (!startDate || !endDate)) {
-      return res.status(400).json({ success: false, message: 'Please select at least one transaction from the database.' });
     }
 
     const financialSnapshot = await computeCashFlowSnapshot({
@@ -171,12 +215,10 @@ async function generatePreview(req, res) {
       endDate,
       eventFilter,
       customGroupHeading,
+      pageSize,
+      beginningReconciliation,
       cashReconciliation,
     });
-
-    if (financialSnapshot.transactionCount === 0) {
-      return res.status(400).json({ success: false, message: 'No matching database transactions were selected.' });
-    }
 
     const documentJson = buildCashFlowDocumentModel({
       title,
@@ -196,6 +238,7 @@ async function generatePreview(req, res) {
         reportDate,
         selectedTransactionIds: financialSnapshot.selectedTransactionIds,
         customGroupHeading: customGroupHeading || null,
+        pageSize: financialSnapshot.pageSize,
         sections,
         signatories,
         financialSnapshot,
@@ -217,6 +260,7 @@ async function listReports(req, res) {
       SELECT
         r.id,
         r.title,
+        r.file_name,
         TO_CHAR(r.report_date, 'YYYY-MM-DD') AS report_date,
         TO_CHAR(r.start_date, 'YYYY-MM-DD') AS start_date,
         TO_CHAR(r.end_date, 'YYYY-MM-DD') AS end_date,
@@ -271,47 +315,59 @@ async function createReport(req, res) {
 
     const {
       title,
+      fileName,
       reportDate,
       selectedTransactionIds = [],
       startDate = null,
       endDate = null,
       eventFilter = null,
+      pageSize,
       sections = {},
       signatories = {},
       financialSnapshot = {},
       documentJson,
       documentHtml,
-      status = 'draft',
+      status = 'final',
     } = req.body;
 
     if (startDate && endDate && startDate > endDate) {
       return res.status(400).json({ success: false, message: 'Start date cannot be after end date.' });
     }
 
+    const fileCheck = await validateUniqueReportFileName(fileName, title, null);
+    if (!fileCheck.ok) {
+      return res.status(fileCheck.status).json({ success: false, message: fileCheck.message });
+    }
+
     const cleanIds = Array.isArray(selectedTransactionIds)
       ? selectedTransactionIds.map((n) => parseInt(n, 10)).filter((n) => Number.isInteger(n) && n > 0)
       : (Array.isArray(financialSnapshot?.selectedTransactionIds) ? financialSnapshot.selectedTransactionIds : []);
 
+    const snapWithSize = {
+      ...(financialSnapshot || {}),
+      pageSize: financialSnapshot?.pageSize || pageSize || 'folio',
+    };
     const safeHtml = sanitizeDocumentHtml(documentHtml || renderDocumentJsonToHtml(documentJson));
     const userId = await resolveSafeUserId(req.user.id);
     const actorName = req.user?.name || 'Administrator';
 
     const [insertRes] = await pool.query(`
       INSERT INTO cash_flow_reports (
-        title, report_date, start_date, end_date, event_filter,
+        title, file_name, report_date, start_date, end_date, event_filter,
         selected_transaction_ids, selected_sections, signatories, financial_snapshot,
         document_json, document_html, status, created_by, created_by_name, updated_by
-      ) VALUES (?, ?, ?, ?, ?, ?::jsonb, ?::jsonb, ?::jsonb, ?::jsonb, ?::jsonb, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?::jsonb, ?::jsonb, ?::jsonb, ?::jsonb, ?::jsonb, ?, ?, ?, ?, ?)
     `, [
       title.trim(),
+      fileCheck.fileName,
       reportDate,
-      startDate || financialSnapshot?.minSelectedDate || null,
-      endDate || financialSnapshot?.maxSelectedDate || null,
-      eventFilter || financialSnapshot?.customGroupHeading || null,
+      startDate || snapWithSize?.minSelectedDate || null,
+      endDate || snapWithSize?.maxSelectedDate || null,
+      eventFilter || snapWithSize?.customGroupHeading || null,
       JSON.stringify(cleanIds),
       JSON.stringify(sections || {}),
       JSON.stringify(signatories || {}),
-      JSON.stringify(financialSnapshot || {}),
+      JSON.stringify(snapWithSize),
       JSON.stringify(documentJson),
       safeHtml,
       status,
@@ -323,10 +379,16 @@ async function createReport(req, res) {
     const savedRow = await fetchSavedReportById(insertRes.insertId);
     res.status(201).json({
       success: true,
-      message: status === 'final' ? 'Final report saved.' : 'Draft report saved.',
+      message: 'Report saved.',
       data: savedRow,
     });
   } catch (error) {
+    if (error && error.code === '23505') {
+      return res.status(409).json({
+        success: false,
+        message: 'A report with this file name already exists. Please use a unique file name.',
+      });
+    }
     console.error('Create report error:', error);
     res.status(500).json({ success: false, message: 'Failed to save report.' });
   }
@@ -348,27 +410,38 @@ async function updateReport(req, res) {
 
     const {
       title,
+      fileName,
       reportDate,
       selectedTransactionIds = [],
       startDate = null,
       endDate = null,
       eventFilter = null,
+      pageSize,
       sections = {},
       signatories = {},
       financialSnapshot = {},
       documentJson,
       documentHtml,
-      status = 'draft',
+      status = 'final',
     } = req.body;
 
     if (startDate && endDate && startDate > endDate) {
       return res.status(400).json({ success: false, message: 'Start date cannot be after end date.' });
     }
 
+    const fileCheck = await validateUniqueReportFileName(fileName, title, reportId);
+    if (!fileCheck.ok) {
+      return res.status(fileCheck.status).json({ success: false, message: fileCheck.message });
+    }
+
     const cleanIds = Array.isArray(selectedTransactionIds)
       ? selectedTransactionIds.map((n) => parseInt(n, 10)).filter((n) => Number.isInteger(n) && n > 0)
       : (Array.isArray(financialSnapshot?.selectedTransactionIds) ? financialSnapshot.selectedTransactionIds : []);
 
+    const snapWithSize = {
+      ...(financialSnapshot || {}),
+      pageSize: financialSnapshot?.pageSize || pageSize || 'folio',
+    };
     const safeHtml = sanitizeDocumentHtml(documentHtml || renderDocumentJsonToHtml(documentJson));
     const userId = await resolveSafeUserId(req.user.id);
 
@@ -376,6 +449,7 @@ async function updateReport(req, res) {
       UPDATE cash_flow_reports
       SET
         title = ?,
+        file_name = ?,
         report_date = ?,
         start_date = ?,
         end_date = ?,
@@ -392,14 +466,15 @@ async function updateReport(req, res) {
       WHERE id = ?
     `, [
       title.trim(),
+      fileCheck.fileName,
       reportDate,
-      startDate || financialSnapshot?.minSelectedDate || null,
-      endDate || financialSnapshot?.maxSelectedDate || null,
-      eventFilter || financialSnapshot?.customGroupHeading || null,
+      startDate || snapWithSize?.minSelectedDate || null,
+      endDate || snapWithSize?.maxSelectedDate || null,
+      eventFilter || snapWithSize?.customGroupHeading || null,
       JSON.stringify(cleanIds),
       JSON.stringify(sections || {}),
       JSON.stringify(signatories || {}),
-      JSON.stringify(financialSnapshot || {}),
+      JSON.stringify(snapWithSize),
       JSON.stringify(documentJson),
       safeHtml,
       status,
@@ -414,10 +489,16 @@ async function updateReport(req, res) {
     const updatedRow = await fetchSavedReportById(reportId);
     res.json({
       success: true,
-      message: status === 'final' ? 'Final report updated.' : 'Draft saved.',
+      message: 'Report updated.',
       data: updatedRow,
     });
   } catch (error) {
+    if (error && error.code === '23505') {
+      return res.status(409).json({
+        success: false,
+        message: 'A report with this file name already exists. Please use a unique file name.',
+      });
+    }
     console.error('Update report error:', error);
     res.status(500).json({ success: false, message: 'Failed to update report.' });
   }
@@ -447,14 +528,14 @@ async function deleteReport(req, res) {
 // POST /api/reports/export/docx
 async function exportLiveDocx(req, res) {
   try {
-    const { title, documentJson } = req.body || {};
+    const { title, fileName, pageSize = 'folio', documentJson } = req.body || {};
     if (!documentJson || documentJson.type !== 'doc' || !Array.isArray(documentJson.content)) {
       return res.status(400).json({ success: false, message: 'Valid documentJson is required for DOCX export.' });
     }
 
-    const buffer = await exportReportToDocxBuffer({ title, docJson: documentJson });
+    const buffer = await exportReportToDocxBuffer({ title: fileName || title, docJson: documentJson, pageSize });
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
-    res.setHeader('Content-Disposition', `attachment; filename="${safeFilename(title, 'docx')}"`);
+    res.setHeader('Content-Disposition', `attachment; filename="${safeFilename(fileName || title, 'docx')}"`);
     res.send(buffer);
   } catch (error) {
     console.error('DOCX export error:', error);
@@ -470,13 +551,15 @@ async function exportSavedDocx(req, res) {
     if (!Number.isFinite(reportId) || reportId <= 0) {
       return res.status(400).json({ success: false, message: 'Invalid report ID.' });
     }
-    const [rows] = await pool.query('SELECT title, document_json FROM cash_flow_reports WHERE id = ? LIMIT 1', [reportId]);
+    const [rows] = await pool.query('SELECT title, file_name, financial_snapshot, document_json FROM cash_flow_reports WHERE id = ? LIMIT 1', [reportId]);
     if (rows.length === 0) {
       return res.status(404).json({ success: false, message: 'Report not found.' });
     }
-    const buffer = await exportReportToDocxBuffer({ title: rows[0].title, docJson: rows[0].document_json });
+    const pageSize = rows[0].financial_snapshot?.pageSize || 'folio';
+    const exportLabel = rows[0].file_name || rows[0].title;
+    const buffer = await exportReportToDocxBuffer({ title: exportLabel, docJson: rows[0].document_json, pageSize });
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
-    res.setHeader('Content-Disposition', `attachment; filename="${safeFilename(rows[0].title, 'docx')}"`);
+    res.setHeader('Content-Disposition', `attachment; filename="${safeFilename(exportLabel, 'docx')}"`);
     res.send(buffer);
   } catch (error) {
     console.error('Saved DOCX export error:', error);
@@ -487,14 +570,14 @@ async function exportSavedDocx(req, res) {
 // POST /api/reports/export/pdf
 async function exportLivePdf(req, res) {
   try {
-    const { title, documentJson } = req.body || {};
+    const { title, fileName, pageSize = 'folio', documentJson } = req.body || {};
     if (!documentJson || documentJson.type !== 'doc' || !Array.isArray(documentJson.content)) {
       return res.status(400).json({ success: false, message: 'Valid documentJson is required for PDF export.' });
     }
 
-    const buffer = await exportReportToPdfBuffer({ title, docJson: documentJson });
+    const buffer = await exportReportToPdfBuffer({ title: fileName || title, docJson: documentJson, pageSize });
     res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', `attachment; filename="${safeFilename(title, 'pdf')}"`);
+    res.setHeader('Content-Disposition', `attachment; filename="${safeFilename(fileName || title, 'pdf')}"`);
     res.send(buffer);
   } catch (error) {
     console.error('PDF export error:', error);
@@ -510,13 +593,15 @@ async function exportSavedPdf(req, res) {
     if (!Number.isFinite(reportId) || reportId <= 0) {
       return res.status(400).json({ success: false, message: 'Invalid report ID.' });
     }
-    const [rows] = await pool.query('SELECT title, document_json FROM cash_flow_reports WHERE id = ? LIMIT 1', [reportId]);
+    const [rows] = await pool.query('SELECT title, file_name, financial_snapshot, document_json FROM cash_flow_reports WHERE id = ? LIMIT 1', [reportId]);
     if (rows.length === 0) {
       return res.status(404).json({ success: false, message: 'Report not found.' });
     }
-    const buffer = await exportReportToPdfBuffer({ title: rows[0].title, docJson: rows[0].document_json });
+    const pageSize = rows[0].financial_snapshot?.pageSize || 'folio';
+    const exportLabel = rows[0].file_name || rows[0].title;
+    const buffer = await exportReportToPdfBuffer({ title: exportLabel, docJson: rows[0].document_json, pageSize });
     res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', `attachment; filename="${safeFilename(rows[0].title, 'pdf')}"`);
+    res.setHeader('Content-Disposition', `attachment; filename="${safeFilename(exportLabel, 'pdf')}"`);
     res.send(buffer);
   } catch (error) {
     console.error('Saved PDF export error:', error);

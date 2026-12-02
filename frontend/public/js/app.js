@@ -356,6 +356,7 @@ function initCustomDropdowns() {
   
   dropdowns.forEach(dropdown => {
     const trigger = dropdown.querySelector('.dropdown-trigger');
+    if (!trigger) return;
     const menu = dropdown.querySelector('.dropdown-menu');
     const searchInput = dropdown.querySelector('.dropdown-search input');
     const options = dropdown.querySelectorAll('.dropdown-item');

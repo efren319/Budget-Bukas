@@ -8,6 +8,12 @@ const { fmtPHP, formatDateOnly } = require('./financialAnalysisService');
 
 const DEFAULT_REPORT_TITLE = 'JPCS Lipa Chapter Statement of Cash Flow';
 
+const VALID_PAGE_SIZES = new Set(['folio', 'letter', 'a4']);
+function normalizePageSize(size) {
+  const s = String(size || 'folio').trim().toLowerCase();
+  return VALID_PAGE_SIZES.has(s) ? s : 'folio';
+}
+
 function round2(n) {
   return Math.round((Number(n) || 0) * 100) / 100;
 }
@@ -214,6 +220,8 @@ async function computeCashFlowSnapshot({
   endDate = null,
   eventFilter = '',
   customGroupHeading = '',
+  pageSize = 'folio',
+  beginningReconciliation = null,
   cashReconciliation = {},
 }) {
   const cleanIds = Array.from(
@@ -308,43 +316,74 @@ async function computeCashFlowSnapshot({
   const activityRows = [...rawInflowRows, ...rawOutflowRows].sort(compareChrono);
   const firstActivityTx = activityRows.length > 0 ? activityRows[0] : null;
 
-  // Prior ledger records strictly preceding the earliest chosen activity transaction
-  const priorRows = firstActivityTx
-    ? enrichedAll.filter((r) => compareChrono(r, firstActivityTx) < 0)
-    : [];
+  const parseOptNum = (v) =>
+    v !== undefined && v !== null && v !== '' && Number.isFinite(Number(v)) ? round2(Number(v)) : null;
 
-  const priorNet = round2(
-    priorRows.reduce((acc, r) => acc + (r.type === 'income' ? r.amount : -r.amount), 0)
-  );
-
-  // Add explicitly checked Beginning Balance rows only if not already in priorRows
-  const priorIdSet = new Set(priorRows.map((r) => r.id));
-  const extraBeginning = round2(
-    beginningRows
-      .filter((r) => !priorIdSet.has(r.id))
-      .reduce((s, r) => s + r.amount, 0)
-  );
-
-  const beginningBalance = round2(priorNet + extraBeginning);
-
-  // Opening Cash on Hand / Cash on Bank split is authentically known ONLY when
-  // prior ledger consists solely of the tracked Beginning Balance entry (or user picked that entry directly with no prior inflows/outflows)
+  let beginningBalance = 0;
   let openingCashOnHand = null;
   let openingCashOnBank = null;
   let openingSplitTracked = false;
 
-  const onlyBeginningBeforeActivity =
-    firstActivityTx === null
-      ? beginningRows.length === 1
-      : priorRows.length === 1 && priorRows[0].isBeginningBalance;
+  if (beginningReconciliation && beginningReconciliation.manualMode) {
+    const manBeg = parseOptNum(beginningReconciliation.beginningBalance);
+    const manHand = parseOptNum(beginningReconciliation.cashOnHand);
+    const manBank = parseOptNum(beginningReconciliation.cashOnBank);
 
-  if (onlyBeginningBeforeActivity) {
-    const openingEntry = firstActivityTx === null ? beginningRows[0] : priorRows[0];
-    const parsedSplit = parseOpeningCashSplit(openingEntry.description, beginningBalance);
-    if (parsedSplit.tracked) {
-      openingSplitTracked = true;
-      openingCashOnHand = parsedSplit.cashOnHand;
-      openingCashOnBank = parsedSplit.cashOnBank;
+    if (manBeg !== null) {
+      beginningBalance = manBeg;
+    } else if (manHand !== null || manBank !== null) {
+      beginningBalance = round2((manHand || 0) + (manBank || 0));
+    } else {
+      beginningBalance = 0;
+    }
+
+    openingSplitTracked = true;
+    if (manHand !== null && manBank !== null) {
+      openingCashOnHand = manHand;
+      openingCashOnBank = manBank;
+    } else if (manHand !== null) {
+      openingCashOnHand = manHand;
+      openingCashOnBank = round2(beginningBalance - manHand);
+    } else if (manBank !== null) {
+      openingCashOnBank = manBank;
+      openingCashOnHand = round2(beginningBalance - manBank);
+    } else {
+      openingCashOnHand = 0;
+      openingCashOnBank = 0;
+    }
+  } else {
+    // Prior ledger records strictly preceding the earliest chosen activity transaction
+    const priorRows = firstActivityTx
+      ? enrichedAll.filter((r) => compareChrono(r, firstActivityTx) < 0)
+      : [];
+
+    const priorNet = round2(
+      priorRows.reduce((acc, r) => acc + (r.type === 'income' ? r.amount : -r.amount), 0)
+    );
+
+    // Add explicitly checked Beginning Balance rows only if not already in priorRows
+    const priorIdSet = new Set(priorRows.map((r) => r.id));
+    const extraBeginning = round2(
+      beginningRows
+        .filter((r) => !priorIdSet.has(r.id))
+        .reduce((s, r) => s + r.amount, 0)
+    );
+
+    beginningBalance = round2(priorNet + extraBeginning);
+
+    const onlyBeginningBeforeActivity =
+      firstActivityTx === null
+        ? beginningRows.length === 1
+        : priorRows.length === 1 && priorRows[0].isBeginningBalance;
+
+    if (onlyBeginningBeforeActivity) {
+      const openingEntry = firstActivityTx === null ? beginningRows[0] : priorRows[0];
+      const parsedSplit = parseOpeningCashSplit(openingEntry.description, beginningBalance);
+      if (parsedSplit.tracked) {
+        openingSplitTracked = true;
+        openingCashOnHand = parsedSplit.cashOnHand;
+        openingCashOnBank = parsedSplit.cashOnBank;
+      }
     }
   }
 
@@ -399,12 +438,14 @@ async function computeCashFlowSnapshot({
   return {
     selectedTransactionIds: selectedIdsOut,
     customGroupHeading: String(customGroupHeading || '').trim() || null,
+    pageSize: normalizePageSize(pageSize),
     minSelectedDate,
     maxSelectedDate,
     beginningBalance,
     openingSplitTracked,
     openingCashOnHand,
     openingCashOnBank,
+    isManualBeginning: Boolean(beginningReconciliation && beginningReconciliation.manualMode),
     endingCashOnHand,
     endingCashOnBank,
     endingSplitTracked: endingCashOnHand !== null || endingCashOnBank !== null,
@@ -456,9 +497,9 @@ function pmCell(paragraphs, colwidth = null) {
   };
 }
 
-function pmTwoColRow(leftContent, rightContent, { boldLeft = false, boldRight = false, fontSizeLeft = null, fontSizeRight = '10pt' } = {}) {
+function pmTwoColRow(leftContent, rightContent, { boldLeft = false, boldRight = false, italicLeft = false, fontSizeLeft = null, fontSizeRight = '10pt' } = {}) {
   const leftNodes = leftContent !== '' && leftContent !== null && leftContent !== undefined
-    ? [pmText(leftContent, { bold: boldLeft, fontSize: fontSizeLeft })]
+    ? [pmText(leftContent, { bold: boldLeft, italic: italicLeft, fontSize: fontSizeLeft })]
     : [];
   const rightNodes = rightContent !== '' && rightContent !== null && rightContent !== undefined
     ? [pmText(rightContent, { bold: boldRight, fontSize: fontSizeRight })]
@@ -513,39 +554,26 @@ function buildSignatoryNodes(signatories = {}) {
     pmParagraph([]),
     {
       type: 'table',
-      attrs: { tableVariant: 'borderless', colWidths: '50,50' },
+      attrs: { tableVariant: 'borderless', colWidths: '64,36' },
       content: [{
         type: 'tableRow',
         content: [pmCell(leftCol), pmCell(rightCol)],
       }],
     },
     pmParagraph([]),
-  ];
-
-  const bottomLeft = [
     pmParagraph([pmText('Noted by:', { bold: true, fontSize: '11pt' })]),
     pmParagraph([]),
     pmParagraph([pmText((notedName || '______________________________').toUpperCase(), { bold: true, fontSize: '11pt' })]),
-    pmParagraph([pmText(notedPos || 'Position, Organization', { fontSize: '11pt' })]),
+    pmParagraph([pmText(notedPos || 'President, JPCS', { fontSize: '11pt' })]),
   ];
 
-  const bottomRight = advEnabled
-    ? [
-        pmParagraph([pmText('Adviser:', { bold: true, fontSize: '11pt' })]),
-        pmParagraph([]),
-        pmParagraph([pmText((advName || '______________________________').toUpperCase(), { bold: true, fontSize: '11pt' })]),
-        pmParagraph([pmText(advPos || 'Adviser, JPCS', { fontSize: '11pt' })]),
-      ]
-    : [pmParagraph([])];
-
-  nodes.push({
-    type: 'table',
-    attrs: { tableVariant: 'borderless', colWidths: '50,50' },
-    content: [{
-      type: 'tableRow',
-      content: [pmCell(bottomLeft), pmCell(bottomRight)],
-    }],
-  });
+  if (advEnabled) {
+    nodes.push(
+      pmParagraph([]),
+      pmParagraph([pmText((advName || '______________________________').toUpperCase(), { bold: true, fontSize: '11pt' })]),
+      pmParagraph([pmText(advPos || 'Adviser, JPCS', { fontSize: '11pt' })])
+    );
+  }
 
   return nodes;
 }
@@ -614,72 +642,53 @@ function buildCashFlowDocumentModel({
   }
 
   // 4. Selected Transaction Table(s)
-  const inGroups = f.inflowGroups || [];
-  const outGroups = f.outflowGroups || [];
-  const totalGroupCount = inGroups.length + outGroups.length;
+  // "related to <User Input>" strictly uses user-supplied heading — never auto-guessed from transaction events
+  const inflowHeading = customHeading ? `Cash Inflow related to ${customHeading}` : 'CASH INFLOW';
+  const outflowHeading = customHeading ? `Cash Outflow related to ${customHeading}` : 'CASH OUTFLOW';
 
-  if (groupTransactions) {
-    for (const g of inGroups) {
-      const label = customHeading && totalGroupCount === 1
-        ? `Cash Inflow related to ${customHeading}`
-        : `Cash Inflow related to ${g.groupName}`;
-      const rows = [pmTwoColRow(label, '', { boldLeft: true, fontSizeLeft: '10pt' })];
-      for (const item of g.items) {
-        rows.push(pmTwoColRow(item.itemLabel || item.description || item.source || 'Income', fmtPHP(item.amount)));
-      }
-      rows.push(pmTwoColRow('TOTAL', fmtPHP(g.total), { boldLeft: true, boldRight: true }));
-      content.push(pmBorderedTwoColTable(rows));
-      content.push(pmParagraph([]));
+  if ((f.inflowItems || []).length > 0) {
+    const rows = [pmTwoColRow(inflowHeading, '', { boldLeft: true, fontSizeLeft: '10pt' })];
+    for (const item of f.inflowItems) {
+      rows.push(pmTwoColRow(item.itemLabel || item.description || item.source || 'Income', fmtPHP(item.amount)));
     }
-
-    for (const g of outGroups) {
-      const label = customHeading && totalGroupCount === 1
-        ? `Cash Outflow related to ${customHeading}`
-        : `Cash Outflow related to ${g.groupName}`;
-      const rows = [pmTwoColRow(label, '', { boldLeft: true, fontSizeLeft: '10pt' })];
-      for (const item of g.items) {
-        rows.push(pmTwoColRow(item.itemLabel || item.description || item.category || 'Expense', fmtPHP(item.amount)));
-      }
-      rows.push(pmTwoColRow('TOTAL', fmtPHP(g.total), { boldLeft: true, boldRight: true }));
-      content.push(pmBorderedTwoColTable(rows));
-      content.push(pmParagraph([]));
-    }
-  } else {
-    if ((f.inflowItems || []).length > 0) {
-      const rows = [pmTwoColRow(customHeading ? `Cash Inflow related to ${customHeading}` : 'CASH INFLOW', '', { boldLeft: true, fontSizeLeft: '10pt' })];
-      for (const item of f.inflowItems) {
-        rows.push(pmTwoColRow(item.description || item.itemLabel || item.source || 'Income', fmtPHP(item.amount)));
-      }
-      rows.push(pmTwoColRow('TOTAL', fmtPHP(f.totalInflow || 0), { boldLeft: true, boldRight: true }));
-      content.push(pmBorderedTwoColTable(rows));
-      content.push(pmParagraph([]));
-    }
-    if ((f.outflowItems || []).length > 0) {
-      const rows = [pmTwoColRow(customHeading ? `Cash Outflow related to ${customHeading}` : 'CASH OUTFLOW', '', { boldLeft: true, fontSizeLeft: '10pt' })];
-      for (const item of f.outflowItems) {
-        rows.push(pmTwoColRow(item.itemLabel || item.description || item.category || 'Expense', fmtPHP(item.amount)));
-      }
-      rows.push(pmTwoColRow('TOTAL', fmtPHP(f.totalOutflow || 0), { boldLeft: true, boldRight: true }));
-      content.push(pmBorderedTwoColTable(rows));
-      content.push(pmParagraph([]));
-    }
+    rows.push(pmTwoColRow('TOTAL', fmtPHP(f.totalInflow || 0), { boldLeft: true, boldRight: true }));
+    content.push(pmBorderedTwoColTable(rows));
+    content.push(pmParagraph([]));
   }
 
-  // 5. Optional Ending Cash Split (only genuine tracked/admin-verified counts, never fabricated)
+  if ((f.outflowItems || []).length > 0) {
+    const rows = [pmTwoColRow(outflowHeading, '', { boldLeft: true, fontSizeLeft: '10pt' })];
+    for (const item of f.outflowItems) {
+      rows.push(pmTwoColRow(item.itemLabel || item.description || item.category || 'Expense', fmtPHP(item.amount)));
+    }
+    rows.push(pmTwoColRow('TOTAL', fmtPHP(f.totalOutflow || 0), { boldLeft: true, boldRight: true }));
+    content.push(pmBorderedTwoColTable(rows));
+    content.push(pmParagraph([]));
+  }
+
+  if ((f.inflowItems || []).length === 0 && (f.outflowItems || []).length === 0) {
+    const emptyHeading = customHeading ? `Cash Flow related to ${customHeading}` : 'CASH FLOW';
+    content.push(
+      pmBorderedTwoColTable([
+        pmTwoColRow(emptyHeading, '', { boldLeft: true, fontSizeLeft: '10pt' }),
+        pmTwoColRow('There is still no record selected.', '', { italicLeft: true, fontSizeLeft: '10pt' }),
+        pmTwoColRow('TOTAL', fmtPHP(0), { boldLeft: true, boldRight: true }),
+      ]),
+      pmParagraph([])
+    );
+  }
+
+  // 5. Optional Ending Cash Split (defaults to ₱0.00 when user has not entered values yet)
   if (includeEndingSplit) {
     const endRows = [
       pmTwoColRow(
         'CASH ON HAND',
-        f.endingCashOnHand !== null && f.endingCashOnHand !== undefined
-          ? fmtPHP(f.endingCashOnHand)
-          : 'Not separately tracked in ledger',
+        fmtPHP(f.endingCashOnHand !== null && f.endingCashOnHand !== undefined ? f.endingCashOnHand : 0),
         { boldLeft: true }
       ),
       pmTwoColRow(
         'CASH ON BANK',
-        f.endingCashOnBank !== null && f.endingCashOnBank !== undefined
-          ? fmtPHP(f.endingCashOnBank)
-          : 'Not separately tracked in ledger',
+        fmtPHP(f.endingCashOnBank !== null && f.endingCashOnBank !== undefined ? f.endingCashOnBank : 0),
         { boldLeft: true }
       ),
     ];

@@ -493,19 +493,22 @@
 .fa-year-trigger {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  justify-content: space-between;
+  gap: 8px;
   background: rgba(22, 18, 14, 0.6);
   border: 1px solid rgba(212, 175, 55, 0.25);
-  border-radius: var(--radius-sm);
-  padding: 6px 12px;
+  border-radius: var(--radius-pill);
+  padding: 7px 14px;
+  min-height: 36px;
   color: var(--gold-light);
-  font-size: 0.82rem;
+  font-size: 0.8rem;
   font-weight: 600;
   cursor: pointer;
   transition: all 0.18s ease;
   font-variant-numeric: tabular-nums;
   line-height: 1;
   user-select: none;
+  white-space: nowrap;
 }
 
 .fa-year-trigger:hover {
@@ -516,26 +519,39 @@
 
 .fa-year-trigger svg {
   transition: transform 0.2s ease;
+  flex-shrink: 0;
 }
 
 .fa-year-menu {
   position: absolute;
   top: calc(100% + 6px);
   right: 0;
-  min-width: 90px;
+  min-width: 100%;
   background: rgba(18, 14, 11, 0.97);
   border: 1px solid rgba(212, 175, 55, 0.3);
-  border-radius: var(--radius-sm);
+  border-radius: 14px;
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.7), 0 0 12px rgba(212, 175, 55, 0.1);
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
   z-index: 1000;
   overflow: hidden;
   display: none;
-  max-height: 200px;
+  max-height: 220px;
   overflow-y: auto;
   scrollbar-width: thin;
   scrollbar-color: rgba(212, 175, 55, 0.25) transparent;
+}
+
+.fa-year-menu.fa-dropdown-wide {
+  min-width: 160px;
+  max-width: 240px;
+}
+
+.fa-year-menu.fa-dropdown-wide .fa-year-option {
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .fa-year-menu.open {
@@ -551,6 +567,7 @@
   transition: background 0.15s, color 0.15s;
   font-variant-numeric: tabular-nums;
   text-align: center;
+  white-space: nowrap;
 }
 
 .fa-year-option:hover {

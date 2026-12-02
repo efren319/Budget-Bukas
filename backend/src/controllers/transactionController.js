@@ -135,7 +135,11 @@ async function getAll(req, res) {
     };
     const sortSQL = allowedSortCols[sort] || 't.date';
     const sortOrder = order === 'asc' ? 'ASC' : 'DESC';
-    sql += ` ORDER BY ${sortSQL} ${sortOrder}`;
+    const orderClauses = [`${sortSQL} ${sortOrder}`];
+    if (sortSQL !== 't.amount') orderClauses.push('t.amount DESC');
+    if (sortSQL !== 't.date') orderClauses.push('t.date DESC');
+    orderClauses.push(`t.id ${sortOrder}`);
+    sql += ` ORDER BY ${orderClauses.join(', ')}`;
 
     // Pagination
     const pageNum = parseInt(page) || 1;
@@ -350,6 +354,33 @@ async function remove(req, res) {
     res.json({ success: true, message: 'Transaction deleted.' });
   } catch (error) {
     console.error('Delete transaction error:', error);
+    res.status(500).json({ success: false, message: 'Server error.' });
+  }
+}
+
+// POST /api/transactions/bulk-delete (Admin only)
+async function bulkRemove(req, res) {
+  try {
+    const rawIds = Array.isArray(req.body?.ids) ? req.body.ids : [];
+    const cleanIds = [...new Set(rawIds.map((v) => parseInt(v, 10)).filter((n) => Number.isInteger(n) && n > 0))];
+    if (cleanIds.length === 0) {
+      return res.status(400).json({ success: false, message: 'No valid transaction IDs provided.' });
+    }
+    if (cleanIds.length > 500) {
+      return res.status(400).json({ success: false, message: 'Cannot delete more than 500 transactions at once.' });
+    }
+
+    const placeholders = cleanIds.map(() => '?').join(', ');
+    const [result] = await pool.query(`DELETE FROM transactions WHERE id IN (${placeholders})`, cleanIds);
+    const deletedCount = result.affectedRows || 0;
+
+    res.json({
+      success: true,
+      deletedCount,
+      message: `Deleted ${deletedCount} transaction${deletedCount === 1 ? '' : 's'}.`,
+    });
+  } catch (error) {
+    console.error('Bulk delete transactions error:', error);
     res.status(500).json({ success: false, message: 'Server error.' });
   }
 }
@@ -860,6 +891,7 @@ module.exports = {
   create,
   update,
   remove,
+  bulkRemove,
   getStats,
   getChartData,
   getCategories,

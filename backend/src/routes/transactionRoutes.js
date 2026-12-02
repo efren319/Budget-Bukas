@@ -6,7 +6,7 @@ const router = express.Router();
 const auth = require('../middleware/auth');
 const requireRole = require('../middleware/roleCheck');
 const {
-  getAll, getOne, create, update, remove,
+  getAll, getOne, create, update, remove, bulkRemove,
   getStats, getChartData, getCategories, getAnalyticsData,
   transactionValidation
 } = require('../controllers/transactionController');
@@ -21,6 +21,7 @@ router.get('/categories', auth, getCategories);
 
 // Transaction CRUD
 router.get('/', auth, getAll);
+router.post('/bulk-delete', auth, requireRole('admin'), bulkRemove);
 router.get('/:id', auth, getOne);
 // Admin-only write operations
 router.post('/', auth, requireRole('admin'), transactionValidation, create);

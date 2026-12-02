@@ -536,13 +536,94 @@ let currentRecordsOrder = 'desc';
 let recordsRequestSeq = 0;
 let recordsDescResizeObserver = null;
 let lastRecordsTableWidth = 0;
+let recordsSelectionMode = false;
+const selectedRecordIds = new Set();
+let visibleRecordIds = [];
+
+window.toggleRecordsSelectionMode = toggleRecordsSelectionMode;
+window.bulkDeleteTransactions = bulkDeleteTransactions;
+
+function syncRecordsSelectionDOM() {
+  const countEl = document.getElementById('records-selected-count');
+  const delBtn = document.getElementById('btn-records-bulk-delete');
+  if (countEl) countEl.textContent = String(selectedRecordIds.size);
+  if (delBtn) delBtn.disabled = selectedRecordIds.size === 0;
+
+  document.querySelectorAll('#records-tbody tr[data-record-id]').forEach((tr) => {
+    const id = Number(tr.dataset.recordId);
+    const isSel = selectedRecordIds.has(id);
+    tr.classList.toggle('row-selected', isSel);
+    const cb = tr.querySelector('.records-row-check');
+    if (cb) cb.checked = isSel;
+  });
+
+  const masterCb = document.getElementById('records-select-all');
+  if (masterCb) {
+    masterCb.checked = visibleRecordIds.length > 0 && visibleRecordIds.every((id) => selectedRecordIds.has(id));
+  }
+}
+
+function toggleRecordsSelectionMode(forceState) {
+  if (typeof isAdmin === 'function' && !isAdmin()) return;
+  const page = document.getElementById('page-records');
+  const btn = document.getElementById('btn-records-select-mode');
+  const next = typeof forceState === 'boolean' ? forceState : !recordsSelectionMode;
+  recordsSelectionMode = next;
+
+  if (!recordsSelectionMode) {
+    selectedRecordIds.clear();
+  }
+  if (page) page.classList.toggle('selection-mode', recordsSelectionMode);
+  if (btn) {
+    btn.classList.toggle('active', recordsSelectionMode);
+    const lbl = btn.querySelector('span');
+    if (lbl) lbl.textContent = recordsSelectionMode ? 'Done' : 'Select';
+  }
+  syncRecordsSelectionDOM();
+}
+
+function toggleRecordSelection(id, forceChecked) {
+  const numId = Number(id);
+  if (!Number.isInteger(numId) || numId <= 0) return;
+  const next = typeof forceChecked === 'boolean' ? forceChecked : !selectedRecordIds.has(numId);
+  if (next) selectedRecordIds.add(numId);
+  else selectedRecordIds.delete(numId);
+  syncRecordsSelectionDOM();
+}
+
+async function bulkDeleteTransactions() {
+  if (typeof isAdmin === 'function' && !isAdmin()) return;
+  const ids = Array.from(selectedRecordIds);
+  if (ids.length === 0) return;
+
+  const title = 'Delete Selected Records';
+  const msg = `Are you sure you want to permanently delete ${ids.length} selected transaction${ids.length === 1 ? '' : 's'}?`;
+  const confirmed = typeof showConfirm === 'function'
+    ? await showConfirm(title, msg)
+    : window.confirm(msg);
+  if (!confirmed) return;
+
+  try {
+    const res = await apiPost('/transactions/bulk-delete', { ids });
+    showToast(res?.message || `Deleted ${ids.length} transaction(s)`);
+    toggleRecordsSelectionMode(false);
+    if (typeof analyticsCache !== 'undefined' && analyticsCache && typeof analyticsCache.clear === 'function') {
+      analyticsCache.clear();
+    }
+    loadRecords();
+    if (typeof loadDashboardData === 'function') loadDashboardData();
+    if (typeof loadAnalyticsData === 'function') loadAnalyticsData();
+  } catch (error) {
+    showToast(error.message || 'Failed to delete selected transactions', 'error');
+  }
+}
 
 /**
- * Detect visually truncated descriptions in the Records table and attach the shared
- * chatbot hover modal trigger (.chat-desc-truncate + info icon) only where text is cut.
+ * Detect visually truncated descriptions in any .records-desc-wrap table and attach the
+ * shared chatbot hover modal trigger (.chat-desc-truncate + info icon) where text is cut.
  */
-function syncRecordsDescTruncation() {
-  const tbody = document.getElementById('records-tbody');
+window.syncTableDescTruncation = function syncTableDescTruncation(tbodyOrId = 'records-tbody') {
+  const tbody = typeof tbodyOrId === 'string' ? document.getElementById(tbodyOrId) : tbodyOrId;
   if (!tbody || tbody.offsetParent === null) return;
 
   const wraps = tbody.querySelectorAll('.records-desc-wrap[data-raw-desc]');
@@ -571,7 +652,6 @@ function syncRecordsDescTruncation() {
   truncatedWraps.forEach(wrap => {
     wrap.classList.add('chat-desc-truncate', 'records-desc-truncated');
     wrap.dataset.fullDesc = wrap.dataset.rawDesc || '';
-    wrap.title = 'Click or hover to view full description';
     const icon = document.createElement('i');
     icon.setAttribute('data-lucide', 'info');
     icon.className = 'chat-desc-info-icon';
@@ -582,6 +662,10 @@ function syncRecordsDescTruncation() {
   if (needsIcons && typeof lucide !== 'undefined') {
     lucide.createIcons();
   }
+};
+
+function syncRecordsDescTruncation() {
+  window.syncTableDescTruncation('records-tbody');
 }
 
 function initRecords() {
@@ -603,11 +687,119 @@ function initRecords() {
     recordsDescResizeObserver.observe(recordsTable);
   }
 
-  // Instant filter on Type dropdown change
+  // Type & Category/Source popover filters (pill design matching Select Transactions)
   const typeFilterInput = document.getElementById('filter-type');
+  const typeTrigger = document.getElementById('filter-type-trigger');
+  const typeLabel = document.getElementById('filter-type-label');
+  const typeMenu = document.getElementById('filter-type-menu');
+  const groupInput = document.getElementById('filter-group');
+  const groupTrigger = document.getElementById('records-group-trigger');
+  const groupLabel = document.getElementById('records-group-label');
+  const groupMenu = document.getElementById('records-group-menu');
+
+  const closeRecordPopups = () => {
+    if (typeMenu) typeMenu.classList.add('hidden');
+    if (typeTrigger) typeTrigger.setAttribute('aria-expanded', 'false');
+    if (groupMenu) groupMenu.classList.add('hidden');
+    if (groupTrigger) groupTrigger.setAttribute('aria-expanded', 'false');
+  };
+
   if (typeFilterInput) {
     typeFilterInput.addEventListener('change', () => loadRecords(1));
   }
+
+  if (groupMenu && groupTrigger && groupInput) {
+    const readVals = (sel) => Array.from(document.querySelectorAll(sel))
+      .map((el) => (el.dataset.value || '').trim())
+      .filter((v) => v && v !== '__custom__');
+    const sources = readVals('#tx-source-dropdown .dropdown-item[data-value]');
+    const categories = readVals('#tx-category-dropdown .dropdown-item[data-value]');
+    const esc = typeof escapeHtml === 'function' ? escapeHtml : (s) => String(s || '');
+    const parts = [
+      `<button type="button" class="cf-filter-option active" data-group="" role="menuitemradio" aria-checked="true">
+        <span>All Categories &amp; Sources</span><i data-lucide="check"></i>
+      </button>`,
+    ];
+    if (sources.length) {
+      parts.push('<div class="cf-filter-group-heading">Income Sources</div>');
+      sources.forEach((s) => parts.push(
+        `<button type="button" class="cf-filter-option" data-group="source:${esc(s)}" role="menuitemradio" aria-checked="false">
+          <span>${esc(s)}</span><i data-lucide="check"></i>
+        </button>`
+      ));
+    }
+    if (categories.length) {
+      parts.push('<div class="cf-filter-group-heading">Expense Categories</div>');
+      categories.forEach((c) => parts.push(
+        `<button type="button" class="cf-filter-option" data-group="category:${esc(c)}" role="menuitemradio" aria-checked="false">
+          <span>${esc(c)}</span><i data-lucide="check"></i>
+        </button>`
+      ));
+    }
+    groupMenu.innerHTML = parts.join('');
+    if (typeof lucide !== 'undefined') lucide.createIcons();
+
+    groupTrigger.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const open = groupMenu.classList.contains('hidden');
+      closeRecordPopups();
+      const drPanel = document.getElementById('date-range-panel');
+      if (drPanel) drPanel.style.display = 'none';
+      if (open) {
+        groupMenu.classList.remove('hidden');
+        groupTrigger.setAttribute('aria-expanded', 'true');
+      }
+    });
+
+    groupMenu.addEventListener('click', (e) => {
+      const opt = e.target.closest('.cf-filter-option[data-group]');
+      if (!opt) return;
+      const val = opt.dataset.group || '';
+      groupInput.value = val;
+      const lbl = val.startsWith('source:') ? val.slice(7) : (val.startsWith('category:') ? val.slice(9) : 'All Categories & Sources');
+      if (groupLabel) groupLabel.textContent = lbl;
+      groupTrigger.classList.toggle('filtered', Boolean(val));
+      groupMenu.querySelectorAll('.cf-filter-option').forEach((btn) => {
+        const active = btn === opt;
+        btn.classList.toggle('active', active);
+        btn.setAttribute('aria-checked', active ? 'true' : 'false');
+      });
+      closeRecordPopups();
+      loadRecords(1);
+    });
+  }
+
+  if (typeTrigger && typeMenu && typeFilterInput) {
+    typeTrigger.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const open = typeMenu.classList.contains('hidden');
+      closeRecordPopups();
+      const drPanel = document.getElementById('date-range-panel');
+      if (drPanel) drPanel.style.display = 'none';
+      if (open) {
+        typeMenu.classList.remove('hidden');
+        typeTrigger.setAttribute('aria-expanded', 'true');
+      }
+    });
+
+    typeMenu.addEventListener('click', (e) => {
+      const opt = e.target.closest('.cf-filter-option[data-value]');
+      if (!opt) return;
+      const val = opt.dataset.value || '';
+      typeFilterInput.value = val;
+      if (typeLabel) typeLabel.textContent = opt.querySelector('span')?.textContent || 'All Types';
+      typeTrigger.classList.toggle('filtered', Boolean(val));
+      typeMenu.querySelectorAll('.cf-filter-option').forEach((btn) => {
+        const active = btn === opt;
+        btn.classList.toggle('active', active);
+        btn.setAttribute('aria-checked', active ? 'true' : 'false');
+      });
+      closeRecordPopups();
+      typeFilterInput.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+  }
+
+  document.addEventListener('click', closeRecordPopups);
 
   // Live debounced search + immediate Enter search
   const searchInput = document.getElementById('filter-search');
@@ -626,8 +818,8 @@ function initRecords() {
     });
   }
 
-  // Sortable headers
-  document.querySelectorAll('.data-table th.sortable').forEach(th => {
+  // Sortable headers (scoped strictly to Transaction Records table)
+  document.querySelectorAll('#records-table th.sortable').forEach(th => {
     th.addEventListener('click', () => {
       const sort = th.dataset.sort;
       const currentOrder = th.dataset.order || 'desc';
@@ -636,6 +828,42 @@ function initRecords() {
       loadRecords(1, sort, newOrder);
     });
   });
+
+  // Select Mode button (Admin only) & table selection listeners
+  const selectModeBtn = document.getElementById('btn-records-select-mode');
+  if (selectModeBtn) {
+    selectModeBtn.classList.toggle('hidden', typeof isAdmin === 'function' ? !isAdmin() : false);
+  }
+
+  const selectAllCb = document.getElementById('records-select-all');
+  if (selectAllCb) {
+    selectAllCb.addEventListener('change', (e) => {
+      if (typeof isAdmin === 'function' && !isAdmin()) return;
+      const checkAll = e.target.checked;
+      visibleRecordIds.forEach((id) => {
+        if (checkAll) selectedRecordIds.add(id);
+        else selectedRecordIds.delete(id);
+      });
+      syncRecordsSelectionDOM();
+    });
+  }
+
+  const recordsTbody = document.getElementById('records-tbody');
+  if (recordsTbody) {
+    recordsTbody.addEventListener('change', (e) => {
+      const cb = e.target.closest('.records-row-check[data-record-id]');
+      if (!cb) return;
+      toggleRecordSelection(cb.dataset.recordId, cb.checked);
+    });
+
+    recordsTbody.addEventListener('click', (e) => {
+      if (!recordsSelectionMode || (typeof isAdmin === 'function' && !isAdmin())) return;
+      if (e.target.closest('button, a, input, .action-buttons, .chat-desc-truncate')) return;
+      const tr = e.target.closest('tr[data-record-id]');
+      if (!tr) return;
+      toggleRecordSelection(tr.dataset.recordId);
+    });
+  }
 
   // Load initial data
   loadRecords();
@@ -647,16 +875,22 @@ async function loadRecords(page = 1, sort = currentRecordsSort, order = currentR
 
   currentRecordsSort = sort;
   currentRecordsOrder = order;
+  document.querySelectorAll('#records-table th.sortable').forEach(th => {
+    th.classList.toggle('active', th.dataset.sort === currentRecordsSort);
+  });
   const reqId = ++recordsRequestSeq;
 
   // Get filter values
   const type = document.getElementById('filter-type')?.value || '';
+  const groupVal = document.getElementById('filter-group')?.value || '';
   const startDate = document.getElementById('filter-start')?.value || '';
   const endDate = document.getElementById('filter-end')?.value || '';
   const search = (document.getElementById('filter-search')?.value || '').trim();
 
   let url = `/transactions?page=${page}&sort=${sort}&order=${order}&limit=7`;
   if (type) url += `&type=${encodeURIComponent(type)}`;
+  if (groupVal.startsWith('source:')) url += `&source=${encodeURIComponent(groupVal.slice(7))}`;
+  else if (groupVal.startsWith('category:')) url += `&category=${encodeURIComponent(groupVal.slice(9))}`;
   if (startDate) url += `&startDate=${encodeURIComponent(startDate)}`;
   if (endDate) url += `&endDate=${encodeURIComponent(endDate)}`;
   if (search) url += `&search=${encodeURIComponent(search)}`;
@@ -664,6 +898,7 @@ async function loadRecords(page = 1, sort = currentRecordsSort, order = currentR
   // Show skeletons
   tbody.innerHTML = Array(7).fill(0).map(() => `
     <tr>
+      <td class="col-select-check"></td>
       <td><div class="skeleton skeleton-text" style="width: 80px;"></div></td>
       <td><div class="skeleton skeleton-text" style="width: 60px;"></div></td>
       <td><div class="skeleton skeleton-text" style="width: 70px;"></div></td>
@@ -681,15 +916,17 @@ async function loadRecords(page = 1, sort = currentRecordsSort, order = currentR
     if (!data || !data.success) return;
 
     const { data: records, pagination } = data;
+    visibleRecordIds = records.map((r) => Number(r.id)).filter((n) => Number.isInteger(n) && n > 0);
 
     if (records.length === 0) {
-      tbody.innerHTML = '<tr><td colspan="8" class="empty-state">No records found</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="9" class="empty-state">No records found</td></tr>';
     } else {
       const esc = typeof escapeHtml === 'function'
         ? escapeHtml
         : (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
       tbody.classList.add('content-fade-in');
       tbody.innerHTML = records.map(r => {
+        const isSelected = selectedRecordIds.has(Number(r.id));
         const rawCategory = r.type === 'income' ? (r.source || r.category || '—') : (r.category || '—');
         const cleanDesc = typeof r.description === 'string' ? r.description.trim() : '';
         const detail = esc(rawCategory);
@@ -714,7 +951,10 @@ async function loadRecords(page = 1, sort = currentRecordsSort, order = currentR
           : '<span class="text-muted">—</span>';
 
         return `
-          <tr>
+          <tr data-record-id="${r.id}" class="${isSelected ? 'row-selected' : ''}">
+            <td class="col-select-check">
+              <input type="checkbox" class="bulk-select-check records-row-check" data-record-id="${r.id}" ${isSelected ? 'checked' : ''} aria-label="Select record ${r.id}">
+            </td>
             <td>${formatDate(r.date)}</td>
             <td><span class="type-badge ${r.type}">${r.type}</span></td>
             <td style="font-weight:600">${formatPeso(r.amount)}</td>
@@ -728,6 +968,8 @@ async function loadRecords(page = 1, sort = currentRecordsSort, order = currentR
       }).join('');
     }
 
+    syncRecordsSelectionDOM();
+
     // Pagination
     renderPagination(pagination, sort, order);
 
@@ -735,7 +977,9 @@ async function loadRecords(page = 1, sort = currentRecordsSort, order = currentR
     syncRecordsDescTruncation();
   } catch (error) {
     if (reqId !== recordsRequestSeq) return;
-    tbody.innerHTML = '<tr><td colspan="8" class="empty-state">Error loading records</td></tr>';
+    visibleRecordIds = [];
+    syncRecordsSelectionDOM();
+    tbody.innerHTML = '<tr><td colspan="9" class="empty-state">Error loading records</td></tr>';
   }
 }
 
@@ -802,8 +1046,9 @@ function syncRecDateFilterInputs(startStr, endStr) {
 
     if (displaySpan) {
       displaySpan.textContent = startStr === endStr ? startLabel : `${startLabel} → ${endLabel}`;
-      displaySpan.style.color = 'var(--text-primary)';
+      displaySpan.style.color = '';
     }
+    document.getElementById('date-range-trigger')?.classList.add('filtered');
     if (startBtnDisplay) startBtnDisplay.textContent = startLabel;
     if (endBtnDisplay) endBtnDisplay.textContent = endLabel;
 
@@ -820,8 +1065,9 @@ function syncRecDateFilterInputs(startStr, endStr) {
     if (endInput) endInput.value = '';
     if (displaySpan) {
       displaySpan.textContent = 'Select Date Range';
-      displaySpan.style.color = 'var(--text-secondary)';
+      displaySpan.style.color = '';
     }
+    document.getElementById('date-range-trigger')?.classList.remove('filtered');
     if (startBtnDisplay) startBtnDisplay.textContent = 'Select date';
     if (endBtnDisplay) endBtnDisplay.textContent = 'Select date';
     if (statusEl) statusEl.textContent = 'All dates';
@@ -854,6 +1100,10 @@ function initDateRangePicker() {
       document.querySelectorAll('.dropdown-menu').forEach(d => {
         if (d.id !== 'date-range-panel') d.style.display = '';
       });
+      document.getElementById('filter-type-menu')?.classList.add('hidden');
+      document.getElementById('filter-type-trigger')?.setAttribute('aria-expanded', 'false');
+      document.getElementById('records-group-menu')?.classList.add('hidden');
+      document.getElementById('records-group-trigger')?.setAttribute('aria-expanded', 'false');
       document.querySelectorAll('.custom-dropdown').forEach(d => {
         if (d.id !== 'date-range-picker-dropdown') d.classList.remove('active');
       });

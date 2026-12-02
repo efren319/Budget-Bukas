@@ -1,39 +1,119 @@
 // ============================================
-// PondoSync — Cash Flow Report Generator & Tiptap Editor Module (Admin Only)
-// Streamlined 2-Stage Workflow:
-//   1) Select Database Records & Setup (freely pick any ledger records, no forced dates)
-//   2) Edit & Export Statement (full-width Folio Tiptap editor + Save/Word/PDF/Print)
+// PondoSync — Cash Flow Report Generator & Live Preview Module (Admin Only)
+// Guided 3-Step Workflow + Real-Time JPCS Folio Preview:
+//   Step 1) Select Transactions
+//   Step 2) Report Details & Signatories
+//   Step 3) Edit & Export (Folio Tiptap Editor + Save / DOCX / PDF / Print)
+// Plus dedicated Saved Reports section below.
 // ============================================
 (function () {
   'use strict';
 
   const DEFAULT_TITLE = 'JPCS Lipa Chapter Statement of Cash Flow';
-  const PAGE_BODY_BUDGET_PX = 900;
+  const PAPER_SPECS = {
+    folio: {
+      id: 'folio',
+      label: 'Folio (8.5" × 13")',
+      shortLabel: 'Folio',
+      widthPx: 816,
+      heightPx: 1248,
+      headerPx: 226,
+      footerPx: 96,
+      budgetPx: 868,
+      printCss: '@page { size: 8.5in 13in; margin: 0; } @media print { #cf-stage-edit .cf-doc-sheet-page { width: 100% !important; height: 12.95in !important; min-height: 12.95in !important; max-height: 12.95in !important; } }',
+    },
+    letter: {
+      id: 'letter',
+      label: 'Letter (8.5" × 11")',
+      shortLabel: 'Letter',
+      widthPx: 816,
+      heightPx: 1056,
+      headerPx: 204,
+      footerPx: 84,
+      budgetPx: 716,
+      printCss: '@page { size: 8.5in 11in; margin: 0; } @media print { #cf-stage-edit .cf-doc-sheet-page { width: 100% !important; height: 10.95in !important; min-height: 10.95in !important; max-height: 10.95in !important; } }',
+    },
+    a4: {
+      id: 'a4',
+      label: 'A4 (8.27" × 11.69")',
+      shortLabel: 'A4',
+      widthPx: 794,
+      heightPx: 1123,
+      headerPx: 210,
+      footerPx: 88,
+      budgetPx: 770,
+      printCss: '@page { size: 8.27in 11.69in; margin: 0; } @media print { #cf-stage-edit .cf-doc-sheet-page { width: 100% !important; height: 11.64in !important; min-height: 11.64in !important; max-height: 11.64in !important; } }',
+    },
+  };
+  const FOLIO_PAGE_GAP_PX = 26;
+
+  function normalizePaperSize(size) {
+    const s = String(size || '').trim().toLowerCase();
+    return Object.prototype.hasOwnProperty.call(PAPER_SPECS, s) ? s : 'folio';
+  }
+
+  function getPaperSpec(size) {
+    return PAPER_SPECS[normalizePaperSize(size || state?.pageSize)];
+  }
 
   const state = {
     initialized: false,
-    stage: 'configure', // 'configure' | 'edit'
+    stage: 'step1', // 'step1' | 'step2' | 'edit'
+    mobilePane: 'config', // 'config' | 'preview'
     metadata: null,
     allTransactions: [],
     selectedIds: new Set(),
     pickerFilter: {
       search: '',
       type: 'all', // 'all' | 'income' | 'expense'
-      group: '',   // '' | 'event:<name>' | 'source:<name>' | 'category:<name>'
+      group: '',   // '' | 'source:<name>' | 'category:<name>'
     },
+    pickerSort: { column: 'date', order: 'desc' },
+    userTypeFilterLocked: false,
+    begManual: { total: false, hand: false, bank: false },
+    begAutoField: null,
+    endingCashMode: 'auto', // 'auto' | 'manual-hand' | 'manual-bank'
     reportsList: [],
     currentReportId: null,
     status: 'draft',
     dirty: false,
+    manualEditsMade: false,
+    lastSavedAt: null,
     config: null,
+
+    // Shared preview / generated statement state (single source of truth from /reports/preview)
+    previewSnapshot: null,
+    previewDocumentJson: null,
+    previewDocumentHtml: '',
+    previewPagesHtml: [],
+    lastPreviewKey: null,
+    lastGeneratedKey: null,
+    previewSeq: 0,
+    previewTimer: null,
+    previewLoading: false,
+    previewZoom: 'fit', // 'fit' | number (0.45..1.5)
+    previewPageCount: 1,
+    previewActivePage: 1,
+    expandOpen: false,
+    expandZoom: 'fit',
+
+    // Step 3 active multi-page Tiptap editor state
+    pageSize: 'folio',
+    fileName: '',
     financialSnapshot: null,
     documentJson: null,
     documentHtml: '',
-    lastSavedAt: null,
     editor: null,
+    pageEditors: [],
+    pageDocs: [],
+    activePageEditorIdx: 0,
     pageCount: 1,
     activePage: 1,
     pageOffsets: [0],
+    resizeObserver: null,
+    reflowTimer: null,
+    activeHistoryMenuReportId: null,
+    lastExpandWheelAt: 0,
   };
 
   function escHtml(str) {
@@ -72,16 +152,38 @@
     });
   }
 
+  function round2(n) {
+    return Math.round((Number(n) || 0) * 100) / 100;
+  }
+
+  function parseOptionalNum(val) {
+    if (val === '' || val === null || val === undefined) return null;
+    const n = Number(val);
+    return Number.isFinite(n) ? round2(n) : null;
+  }
+
+  function formatInputNum(n) {
+    if (n === null || n === undefined || !Number.isFinite(Number(n))) return '';
+    return round2(Number(n)).toFixed(2);
+  }
+
   function getDefaultConfig() {
     return {
       title: DEFAULT_TITLE,
       reportDate: todayIso(),
       customGroupHeading: '',
+      pageSize: 'folio',
       sections: {
         beginningBalance: true,
         groupTransactions: true,
         totalFund: true,
-        endingCashSplit: false,
+        endingCashSplit: true,
+      },
+      beginningReconciliation: {
+        manualMode: true,
+        beginningBalance: '',
+        cashOnHand: '',
+        cashOnBank: '',
       },
       cashReconciliation: {
         endingCashOnHand: '',
@@ -104,246 +206,309 @@
       <div class="cf-page-top">
         <div class="page-header" style="margin-bottom: 0;">
           <h2>Cash Flow Report</h2>
-          <p>Choose the database transactions to include, review details, then edit or export your standalone statement.</p>
         </div>
 
-        <div class="cf-stage-stepper" role="tablist" aria-label="Report workflow stages">
-          <button type="button" class="cf-stage-tab active" data-stage="configure" id="cf-tab-configure">
-            <span class="cf-stage-num">1</span> Select Records &amp; Setup
+        <nav class="cf-stage-stepper" aria-label="Progress">
+          <button type="button" class="cf-stage-tab active" data-stage="step1" id="cf-tab-step1">
+            <i class="cf-stage-num" id="cf-num-step1">1</i><span>Transactions</span>
           </button>
+          <hr class="cf-step-line" aria-hidden="true">
+          <button type="button" class="cf-stage-tab" data-stage="step2" id="cf-tab-step2">
+            <i class="cf-stage-num" id="cf-num-step2">2</i><span>Details</span>
+          </button>
+          <hr class="cf-step-line" aria-hidden="true">
           <button type="button" class="cf-stage-tab" data-stage="edit" id="cf-tab-edit" disabled>
-            <span class="cf-stage-num">2</span> Edit &amp; Export
+            <i class="cf-stage-num" id="cf-num-edit">3</i><span>Export</span>
+          </button>
+        </nav>
+      </div>
+
+      <!-- Hidden offscreen exact-width measurer for multi-page Folio Word layout -->
+      <div class="cf-doc-content cf-preview-measurer" id="cf-preview-measurer" aria-hidden="true"></div>
+
+      <!-- STEPS 1 & 2 WORKSPACE (Configuration + Live Folio Preview) -->
+      <div class="cf-workspace-wrap active" id="cf-workspace-wrap" data-mobile-pane="config">
+        <div class="cf-mobile-pane-bar" role="tablist" aria-label="Configuration and live preview switcher">
+          <button type="button" class="cf-mobile-pane-btn active" data-pane="config" id="cf-mobile-btn-config">
+            <i data-lucide="sliders-horizontal"></i> Configuration
+          </button>
+          <button type="button" class="cf-mobile-pane-btn" data-pane="preview" id="cf-mobile-btn-preview">
+            <i data-lucide="file-text"></i> Document Preview
           </button>
         </div>
-      </div>
 
-      <!-- STAGE 1: TRANSACTION PICKER + SIMPLE SETUP + SAVED REPORTS -->
-      <div class="cf-stage-panel active" id="cf-stage-configure">
-        <div class="cf-stage1-stack">
-          <!-- Card 1: Select Transactions from PostgreSQL -->
-          <div class="cf-config-card">
-            <div class="cf-card-heading">
-              <h3><i data-lucide="list-checks"></i> Choose Transactions</h3>
-              <div class="cf-selection-summary" id="cf-selection-summary">
-                <span><strong id="cf-sel-count">0</strong> selected</span>
-                <span>Inflow: <strong id="cf-sel-inflow">₱0.00</strong></span>
-                <span>Outflow: <strong id="cf-sel-outflow">₱0.00</strong></span>
-              </div>
-            </div>
+        <div class="cf-workspace-grid">
+          <!-- LEFT COLUMN: ACTIVE STEP FORM -->
+          <div class="cf-config-pane">
 
-            <div class="cf-picker-toolbar">
-              <div class="cf-picker-search">
-                <i data-lucide="search"></i>
-                <input type="text" id="cf-tx-search" placeholder="Search description, event, or category..." autocomplete="off">
-              </div>
-
-              <div class="cf-type-pills" id="cf-tx-type-filter">
-                <button type="button" class="cf-type-pill active" data-type="all">All</button>
-                <button type="button" class="cf-type-pill" data-type="income">Income</button>
-                <button type="button" class="cf-type-pill" data-type="expense">Expense</button>
-              </div>
-
-              <select class="cf-picker-filter-select" id="cf-tx-group-filter" aria-label="Filter by event or category">
-                <option value="">All Categories &amp; Events</option>
-              </select>
-
-              <div class="cf-picker-bulk-actions">
-                <button type="button" class="btn btn-secondary btn-sm" id="cf-btn-select-visible">Select Visible</button>
-                <button type="button" class="btn btn-secondary btn-sm" id="cf-btn-clear-selected">Clear</button>
-              </div>
-            </div>
-
-            <div class="cf-picker-table-wrap">
-              <table class="cf-picker-table">
-                <thead>
-                  <tr>
-                    <th style="width: 38px;"><input type="checkbox" class="cf-tx-check" id="cf-tx-check-all" title="Toggle all visible rows"></th>
-                    <th style="width: 108px;">Date</th>
-                    <th style="width: 92px;">Type</th>
-                    <th style="width: 155px;">Category / Source</th>
-                    <th>Description / Event</th>
-                    <th style="width: 120px; text-align: right;">Amount</th>
-                  </tr>
-                </thead>
-                <tbody id="cf-picker-tbody">
-                  <tr><td colspan="6" style="text-align: center; color: var(--text-muted); padding: 26px;">Loading ledger transactions...</td></tr>
-                </tbody>
-              </table>
-            </div>
-          </div>
-
-          <!-- Card 2: Compact Details & Signatories -->
-          <div class="cf-config-card">
-            <div class="cf-card-heading">
-              <h3><i data-lucide="sliders-horizontal"></i> Report Details &amp; Signatories</h3>
-              <button type="button" class="btn btn-secondary btn-sm" id="cf-btn-reset-config">New Report</button>
-            </div>
-
-            <div class="cf-setup-grid">
-              <!-- Left: Essentials -->
-              <div>
-                <div class="cf-setup-col-title"><span>Statement Info</span></div>
-                <div class="form-group">
-                  <label for="cf-cfg-title">Report Title</label>
-                  <input type="text" id="cf-cfg-title" placeholder="${escHtml(DEFAULT_TITLE)}" required>
+            <!-- STEP 1: SELECT TRANSACTIONS -->
+            <div class="cf-step-panel active" id="cf-step-step1">
+              <div class="premium-table-container cf-step1-container">
+                <div class="cf-card-heading">
+                  <h3><i data-lucide="list-checks"></i> Select Transactions</h3>
+                  <span style="font-size: 0.76rem; color: var(--text-muted);" id="cf-visible-count-label">0 visible</span>
                 </div>
 
-                <div class="cf-form-row">
-                  <div class="form-group">
-                    <label for="cf-cfg-report-date">Report Date</label>
+                <div class="cf-picker-toolbar">
+                  <div class="cf-picker-search">
+                    <i data-lucide="search"></i>
+                    <input type="text" id="cf-tx-search" placeholder="Search description, category, source..." autocomplete="off">
+                  </div>
+
+                  <div class="cf-filter-popover-wrap cf-group-popover-wrap" id="cf-tx-group-popover-wrap">
+                    <button type="button" class="cf-filter-trigger cf-group-trigger" id="cf-tx-group-trigger" aria-haspopup="menu" aria-expanded="false" title="Filter by category or source">
+                      <span class="cf-filter-trigger-text" id="cf-tx-group-label">All Categories &amp; Sources</span>
+                      <i data-lucide="chevron-down" class="cf-chevron-icon"></i>
+                    </button>
+                    <div class="cf-filter-popup cf-group-popup hidden" id="cf-tx-group-menu" role="menu" aria-label="Category and source filter"></div>
+                  </div>
+
+                  <div class="cf-filter-popover-wrap" id="cf-tx-type-popover-wrap">
+                    <button type="button" class="cf-filter-trigger" id="cf-tx-type-trigger" aria-haspopup="menu" aria-expanded="false" title="Filter by transaction type">
+                      <i data-lucide="filter"></i>
+                      <span id="cf-tx-type-label">All</span>
+                    </button>
+                    <div class="cf-filter-popup hidden" id="cf-tx-type-menu" role="menu" aria-label="Transaction type filter">
+                      <button type="button" class="cf-filter-option active" data-type="all" role="menuitemradio" aria-checked="true">
+                        <span>All</span><i data-lucide="check"></i>
+                      </button>
+                      <button type="button" class="cf-filter-option" data-type="income" role="menuitemradio" aria-checked="false">
+                        <span>Income</span><i data-lucide="check"></i>
+                      </button>
+                      <button type="button" class="cf-filter-option" data-type="expense" role="menuitemradio" aria-checked="false">
+                        <span>Expense</span><i data-lucide="check"></i>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="cf-picker-table-wrap">
+                  <table class="data-table" id="cf-picker-table">
+                    <colgroup>
+                      <col style="width: 40px;">
+                      <col style="width: 132px;">
+                      <col style="width: 186px;">
+                      <col>
+                      <col style="width: 114px;">
+                    </colgroup>
+                    <thead>
+                      <tr>
+                        <th><input type="checkbox" class="bulk-select-check" id="cf-tx-check-all" title="Select or clear all visible rows" aria-label="Select or clear all visible rows"></th>
+                        <th class="sortable active" data-sort="date" data-order="desc">Date <i data-lucide="arrow-up-down"></i></th>
+                        <th>Category / Source</th>
+                        <th>Description / Event</th>
+                        <th class="sortable" data-sort="amount" data-order="desc">Amount <i data-lucide="arrow-up-down"></i></th>
+                      </tr>
+                    </thead>
+                    <tbody id="cf-picker-tbody">
+                      <tr><td colspan="5" style="text-align: center; color: var(--text-muted); padding: 26px;">Loading ledger transactions...</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+
+                <div class="cf-selection-bar" id="cf-selection-summary">
+                  <div class="cf-selection-metrics">
+                    <span class="cf-sel-metric"><strong id="cf-sel-count">0</strong> records selected</span>
+                    <span class="cf-sel-metric income">Income: <strong id="cf-sel-inflow">₱0.00</strong></span>
+                    <span class="cf-sel-metric expense">Expenses: <strong id="cf-sel-outflow">₱0.00</strong></span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- STEP 2: REPORT DETAILS & SIGNATORIES -->
+            <div class="cf-step-panel cf-details-form" id="cf-step-step2">
+              <section class="cf-d2-section">
+                <h2 class="cf-d2-heading">Details</h2>
+                <div class="cf-d2-grid">
+                  <label class="cf-d2-field cf-d2-full" for="cf-cfg-title">
+                    <span>Report title</span>
+                    <input type="text" id="cf-cfg-title" placeholder="${escHtml(DEFAULT_TITLE)}" required>
+                  </label>
+                  <label class="cf-d2-field" for="cf-cfg-report-date">
+                    <span>Date</span>
                     <input type="date" id="cf-cfg-report-date" required>
-                  </div>
-                  <div class="form-group">
-                    <label for="cf-cfg-group-heading">Section Heading (Optional)</label>
-                    <input type="text" id="cf-cfg-group-heading" placeholder="Auto-detected from selection">
-                  </div>
-                </div>
-
-                <div class="cf-setup-col-title" style="margin-top: 8px; margin-bottom: 8px;"><span>Include in Statement</span></div>
-                <div class="cf-toggles-row" id="cf-sections-grid">
-                  <label class="cf-toggle-pill">
-                    <input type="checkbox" data-section="beginningBalance" checked>
-                    <span>Beginning Balance</span>
                   </label>
-                  <label class="cf-toggle-pill">
-                    <input type="checkbox" data-section="groupTransactions" checked>
-                    <span>Group by Event / Category</span>
-                  </label>
-                  <label class="cf-toggle-pill">
-                    <input type="checkbox" data-section="totalFund" checked>
-                    <span>Total Fund</span>
-                  </label>
-                  <label class="cf-toggle-pill">
-                    <input type="checkbox" data-section="endingCashSplit">
-                    <span>Ending Cash Split</span>
+                  <label class="cf-d2-field" for="cf-cfg-group-heading">
+                    <span>Related to <em class="cf-d2-optional">(optional)</em></span>
+                    <input type="text" id="cf-cfg-group-heading" placeholder="e.g., SIKLAB 2025 / Membership Fee">
                   </label>
                 </div>
+              </section>
 
-                <div class="cf-reconciliation-box hidden" id="cf-reconciliation-box">
-                  <p class="cf-reconciliation-note">
-                    Optional verified ending cash counts (leave blank to show "Not separately tracked in ledger" — PondoSync never invents values):
-                  </p>
-                  <div class="cf-form-row">
-                    <div class="form-group" style="margin-bottom: 0;">
-                      <label for="cf-cfg-end-hand">Ending Cash on Hand</label>
-                      <input type="number" step="0.01" id="cf-cfg-end-hand" placeholder="Leave blank if untracked">
-                    </div>
-                    <div class="form-group" style="margin-bottom: 0;">
-                      <label for="cf-cfg-end-bank">Ending Cash on Bank</label>
-                      <input type="number" step="0.01" id="cf-cfg-end-bank" placeholder="Leave blank if untracked">
+              <section class="cf-d2-section">
+                <h2 class="cf-d2-heading">Balances</h2>
+                <div class="cf-d2-opt" id="cf-beg-reconciliation-box">
+                  <label class="cf-d2-sw-row" for="cf-sec-beginning">
+                    <span class="cf-d2-sw-text">
+                      <strong>Beginning cash</strong>
+                      <small>Start from a balance other than ₱0.00</small>
+                    </span>
+                    <input type="checkbox" class="cf-d2-switch" id="cf-sec-beginning" data-section="beginningBalance" checked aria-label="Beginning cash">
+                  </label>
+                  <div class="cf-d2-opt-body" id="cf-beg-fields">
+                    <div class="cf-d2-grid3">
+                      <label class="cf-d2-field" for="cf-cfg-beg-balance">
+                        <span>Total</span>
+                        <input type="number" step="0.01" id="cf-cfg-beg-balance" placeholder="0.00">
+                      </label>
+                      <label class="cf-d2-field" for="cf-cfg-beg-hand">
+                        <span>On hand</span>
+                        <input type="number" step="0.01" id="cf-cfg-beg-hand" placeholder="0.00">
+                      </label>
+                      <label class="cf-d2-field" for="cf-cfg-beg-bank">
+                        <span>On bank</span>
+                        <input type="number" step="0.01" id="cf-cfg-beg-bank" placeholder="0.00">
+                      </label>
                     </div>
                   </div>
                 </div>
-              </div>
 
-              <!-- Right: Signatories -->
-              <div>
-                <div class="cf-setup-col-title">
+                <div class="cf-d2-opt" id="cf-reconciliation-box">
+                  <label class="cf-d2-sw-row" for="cf-sec-ending">
+                    <span class="cf-d2-sw-text">
+                      <strong>Split ending cash manually</strong>
+                      <small>Off: cash on hand is filled first, the rest goes to bank &middot; Target Total Fund: <span id="cf-end-total-readout">₱0.00</span></small>
+                    </span>
+                    <input type="checkbox" class="cf-d2-switch" id="cf-sec-ending" data-section="endingCashSplit" checked aria-label="Split ending cash manually">
+                  </label>
+                  <div class="cf-d2-opt-body" id="cf-end-fields">
+                    <div class="cf-d2-grid">
+                      <label class="cf-d2-field" for="cf-cfg-end-hand">
+                        <span>Ending cash on hand</span>
+                        <input type="number" step="0.01" id="cf-cfg-end-hand" placeholder="0.00">
+                      </label>
+                      <label class="cf-d2-field" for="cf-cfg-end-bank">
+                        <span>Ending cash on bank</span>
+                        <input type="number" step="0.01" id="cf-cfg-end-bank" placeholder="0.00">
+                      </label>
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              <section class="cf-d2-section">
+                <h2 class="cf-d2-heading">
                   <span>Signatories</span>
-                  <button type="button" class="btn btn-secondary btn-sm" id="cf-btn-autofill-signatories">Load Officers</button>
-                </div>
-
-                <div class="cf-signatory-grid">
-                  <div class="cf-signatory-group">
-                    <span class="cf-signatory-label">Prepared by</span>
-                    <input type="text" id="cf-sig-prep-name" placeholder="Full Name">
-                    <input type="text" id="cf-sig-prep-pos" placeholder="e.g., Treasurer, JPCS">
+                  <button type="button" class="cf-d2-link" id="cf-btn-autofill-signatories">Load officers</button>
+                </h2>
+                <div class="cf-d2-sig-list">
+                  <div class="cf-d2-sig-row">
+                    <span class="cf-d2-sig-role">Prepared by</span>
+                    <input type="text" id="cf-sig-prep-name" placeholder="Full name" aria-label="Prepared by full name">
+                    <input type="text" id="cf-sig-prep-pos" placeholder="Position" aria-label="Prepared by position">
                   </div>
-                  <div class="cf-signatory-group">
-                    <span class="cf-signatory-label">Audited by</span>
-                    <input type="text" id="cf-sig-aud-name" placeholder="Full Name">
-                    <input type="text" id="cf-sig-aud-pos" placeholder="e.g., Auditor, JPCS">
+                  <div class="cf-d2-sig-row">
+                    <span class="cf-d2-sig-role">Audited by</span>
+                    <input type="text" id="cf-sig-aud-name" placeholder="Full name" aria-label="Audited by full name">
+                    <input type="text" id="cf-sig-aud-pos" placeholder="Position" aria-label="Audited by position">
                   </div>
-                  <div class="cf-signatory-group">
-                    <span class="cf-signatory-label">Noted by</span>
-                    <input type="text" id="cf-sig-not-name" placeholder="Full Name">
-                    <input type="text" id="cf-sig-not-pos" placeholder="e.g., President, JPCS">
+                  <div class="cf-d2-sig-subhead">
+                    <span>Noted by</span>
+                    <span class="cf-d2-sig-rule" aria-hidden="true"></span>
                   </div>
-                  <div class="cf-signatory-group">
-                    <label class="cf-signatory-label" style="cursor: pointer;">
-                      <span>Adviser (Optional)</span>
-                      <input type="checkbox" id="cf-sig-adv-enabled" checked style="width: 15px; height: 15px; accent-color: var(--gold);">
+                  <div class="cf-d2-sig-row">
+                    <span class="cf-d2-sig-role">President</span>
+                    <input type="text" id="cf-sig-not-name" placeholder="Full name" aria-label="President full name">
+                    <input type="text" id="cf-sig-not-pos" placeholder="Position" aria-label="President position">
+                  </div>
+                  <div class="cf-d2-sig-row" id="cf-sig-adv-row">
+                    <label class="cf-d2-sig-adv-label" for="cf-sig-adv-enabled" title="Include Adviser (Optional)">
+                      <span class="cf-d2-sig-role">Adviser</span>
+                      <input type="checkbox" class="bulk-select-check cf-adv-inline-check" id="cf-sig-adv-enabled" checked aria-label="Include Adviser">
                     </label>
-                    <input type="text" id="cf-sig-adv-name" placeholder="Full Name">
-                    <input type="text" id="cf-sig-adv-pos" placeholder="e.g., Adviser, JPCS">
+                    <input type="text" id="cf-sig-adv-name" placeholder="Full name" aria-label="Adviser full name">
+                    <input type="text" id="cf-sig-adv-pos" placeholder="Position" aria-label="Adviser position">
                   </div>
+                  <button type="button" class="cf-d2-link hidden" id="cf-btn-add-adviser">+ Add adviser</button>
                 </div>
-              </div>
-            </div>
-
-            <div class="cf-config-footer">
-              <span style="font-size: 0.78rem; color: var(--text-muted);">
-                Only checked transactions appear in this statement. Original database records remain untouched.
-              </span>
-              <button type="button" class="btn btn-primary cf-generate-btn" id="cf-btn-generate">
-                <i data-lucide="file-plus-2"></i> Generate Statement →
-              </button>
+              </section>
             </div>
           </div>
 
-          <!-- Card 3: Saved Reports -->
-          <div class="cf-history-card">
-            <div class="cf-card-heading">
-              <h3><i data-lucide="history"></i> Saved Reports</h3>
-              <button type="button" class="btn btn-secondary btn-sm" id="cf-btn-refresh-history">
-                <i data-lucide="refresh-cw"></i> Refresh
-              </button>
+          <!-- RIGHT COLUMN: LIVE JPCS FOLIO PREVIEW -->
+          <div class="cf-preview-pane">
+            <div class="cf-preview-shell">
+              <div class="cf-preview-toolbar">
+                <div class="cf-preview-head-row">
+                  <span class="cf-preview-title">Preview</span>
+                  <span class="cf-preview-sync-badge empty" id="cf-preview-sync-badge">No records yet</span>
+                </div>
+
+                <div class="cf-preview-controls">
+                  <div class="cf-pv-btn-group">
+                    <button type="button" class="cf-pv-btn" id="cf-pv-zoom-out" title="Zoom out" aria-label="Zoom out"><i data-lucide="zoom-out"></i></button>
+                    <span class="cf-pv-readout" id="cf-pv-zoom-label">Fit</span>
+                    <button type="button" class="cf-pv-btn" id="cf-pv-zoom-in" title="Zoom in" aria-label="Zoom in"><i data-lucide="zoom-in"></i></button>
+                    <button type="button" class="cf-pv-btn" id="cf-pv-zoom-fit" title="Fit to width">Fit</button>
+                  </div>
+
+                  <div class="cf-pv-right-controls">
+                    <div class="cf-pv-btn-group">
+                      <button type="button" class="cf-pv-btn" id="cf-pv-prev-page" title="Previous page" aria-label="Previous page"><i data-lucide="chevron-left"></i></button>
+                      <span class="cf-pv-readout" id="cf-pv-page-label">1 / 1</span>
+                      <button type="button" class="cf-pv-btn" id="cf-pv-next-page" title="Next page" aria-label="Next page"><i data-lucide="chevron-right"></i></button>
+                    </div>
+
+                    <button type="button" class="cf-pv-btn" id="cf-pv-expand" title="Expand preview" aria-label="Expand preview">
+                      <i data-lucide="maximize-2"></i>
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="cf-preview-viewport" id="cf-preview-viewport">
+                <div class="cf-preview-empty" id="cf-preview-empty">Loading preview...</div>
+
+                <div class="cf-preview-scale-wrap hidden" id="cf-preview-scale-wrap">
+                  <div class="cf-preview-pages-stack" id="cf-preview-pages-stack"></div>
+                </div>
+              </div>
             </div>
-            <div class="cf-history-table-wrap">
-              <table class="cf-history-table">
-                <thead>
-                  <tr>
-                    <th>Report Title</th>
-                    <th>Report Date</th>
-                    <th>Records</th>
-                    <th>Last Saved</th>
-                    <th>Status</th>
-                    <th>Actions</th>
-                  </tr>
-                </thead>
-                <tbody id="cf-history-tbody">
-                  <tr><td colspan="6" style="text-align: center; color: var(--text-muted); padding: 24px;">Loading saved reports...</td></tr>
-                </tbody>
-              </table>
-            </div>
-            <div class="cf-history-cards" id="cf-history-cards"></div>
           </div>
         </div>
       </div>
 
-      <!-- STAGE 2: CLEAN CENTERED DOCUMENT EDITOR & EXPORT -->
+      <!-- STEP 3: EDIT & EXPORT DOCUMENT -->
       <div class="cf-stage-panel" id="cf-stage-edit">
         <div class="cf-editor-shell">
           <div class="cf-editor-topbar">
             <div class="cf-editor-topbar-left">
-              <button type="button" class="btn btn-secondary btn-sm" id="cf-btn-back-config">
-                <i data-lucide="arrow-left"></i> Back
-              </button>
-              <input type="text" class="cf-doc-title-input" id="cf-editor-title-input" aria-label="Report title">
-              <span class="cf-status-badge draft" id="cf-editor-status-badge">Draft</span>
-              <span class="cf-dirty-indicator" id="cf-dirty-indicator">Saved</span>
+              <div class="cf-editor-field-group" style="max-width: 460px;">
+                <label class="cf-editor-field-label" for="cf-editor-filename-input">
+                  <span>Report File Name <span class="cf-editor-field-req">*</span></span>
+                  <span class="cf-dirty-indicator" id="cf-dirty-indicator">Not yet saved</span>
+                </label>
+                <input type="text" class="cf-doc-title-input" id="cf-editor-filename-input" placeholder="Unique file name (e.g., SIKLAB 2025 Cash Flow)" autocomplete="off" aria-label="Report file name">
+                <span class="cf-field-flag hidden" id="cf-filename-flag" role="alert"></span>
+              </div>
             </div>
 
             <div class="cf-editor-topbar-actions">
-              <button type="button" class="btn btn-secondary btn-sm" id="cf-btn-save-draft">
-                <i data-lucide="save"></i> Save Draft
-              </button>
               <button type="button" class="btn btn-primary btn-sm" id="cf-btn-save-final">
-                <i data-lucide="check-circle-2"></i> Save Final
+                <i data-lucide="save"></i> Save
               </button>
-              <button type="button" class="btn btn-secondary btn-sm" id="cf-btn-download-docx">
-                <i data-lucide="file-text"></i> Word (.docx)
-              </button>
-              <button type="button" class="btn btn-secondary btn-sm" id="cf-btn-download-pdf">
-                <i data-lucide="file-down"></i> PDF
-              </button>
-              <button type="button" class="btn btn-secondary btn-sm" id="cf-btn-print-doc">
-                <i data-lucide="printer"></i> Print
-              </button>
+
+              <div class="cf-filter-popover-wrap" id="cf-export-popover-wrap">
+                <button type="button" class="btn btn-secondary btn-sm" id="cf-btn-export-trigger" aria-haspopup="menu" aria-expanded="false">
+                  <i data-lucide="download"></i> Export <i data-lucide="chevron-down" class="cf-chevron-icon" style="width: 14px; height: 14px;"></i>
+                </button>
+                <div class="cf-filter-popup cf-export-menu hidden" id="cf-export-menu" role="menu" aria-label="Export options">
+                  <button type="button" class="cf-filter-option" data-export-action="docx" role="menuitem">
+                    <span>Word (.docx)</span><i data-lucide="file-text" class="visible-icon"></i>
+                  </button>
+                  <button type="button" class="cf-filter-option" data-export-action="pdf" role="menuitem">
+                    <span>PDF</span><i data-lucide="file-down" class="visible-icon"></i>
+                  </button>
+                  <button type="button" class="cf-filter-option" data-export-action="print" role="menuitem">
+                    <span>Print</span><i data-lucide="printer" class="visible-icon"></i>
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
 
-          <!-- Clean Essential Formatting Bar -->
+          <!-- Document Formatting Toolbar -->
           <div class="cf-format-bar" id="cf-format-bar" role="toolbar" aria-label="Document formatting toolbar">
             <div class="cf-tb-group">
               <button type="button" class="cf-tb-btn" data-cmd="undo" title="Undo"><i data-lucide="undo-2"></i></button>
@@ -388,24 +553,104 @@
 
             <div class="cf-tb-group">
               <button type="button" class="cf-tb-btn" data-cmd="insert-table" title="Insert 2-Column Table">+ Table</button>
-              <button type="button" class="cf-tb-btn" data-cmd="page-break" title="Insert Page Break">+ Page Break</button>
+              <select class="cf-tb-select" id="cf-ed-pagesize-select" title="Paper size" aria-label="Paper size">
+                <option value="folio">Folio (8.5" × 13")</option>
+                <option value="letter">Letter (8.5" × 11")</option>
+                <option value="a4">A4 (8.27" × 11.69")</option>
+              </select>
             </div>
           </div>
 
-          <!-- Centered Folio Canvas -->
           <div class="cf-canvas-column">
             <div class="cf-page-nav-bar">
-              <span id="cf-page-count-label">Page 1 of 1 (8.5&quot; &times; 13&quot; Folio Template)</span>
+              <span id="cf-page-count-label">Page 1 of 1 (Folio 8.5&quot; &times; 13&quot;)</span>
               <div class="cf-page-pills" id="cf-page-pills"></div>
             </div>
 
-            <img src="assets/images/cashflow-template-bg.png" alt="" class="cf-print-fixed-bg">
-
             <div class="cf-doc-viewport" id="cf-doc-viewport">
-              <div class="cf-doc-sheet" id="cf-doc-sheet">
-                <div class="cf-template-header-chrome" title="Official BatStateU / JPCS Lipa Chapter Letterhead (Template)"></div>
-                <div class="cf-editor-mount" id="cf-tiptap-mount"></div>
-                <div class="cf-template-footer-chrome" title="Official JPCS Footer Artwork (Template)"></div>
+              <div class="cf-editor-pages-stack" id="cf-editor-pages-stack"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- SAVED REPORTS SECTION -->
+      <section class="cf-history-card" id="cf-history-section">
+        <div class="cf-d2-heading-row">
+          <h2 class="cf-d2-heading">Saved Reports</h2>
+          <button type="button" class="cf-pv-btn cf-refresh-icon-btn" id="cf-btn-refresh-history" title="Refresh saved reports" aria-label="Refresh saved reports">
+            <i data-lucide="refresh-cw"></i>
+          </button>
+        </div>
+        <div class="cf-history-table-wrap">
+          <table class="cf-history-table">
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th>Date</th>
+                <th>Records</th>
+                <th>Saved</th>
+                <th style="width: 44px;"></th>
+              </tr>
+            </thead>
+            <tbody id="cf-history-tbody">
+              <tr><td colspan="5" class="cf-history-empty">Loading saved reports...</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="cf-history-cards" id="cf-history-cards"></div>
+      </section>
+
+      <!-- FLOATING ROW ACTION MENU (SAVED REPORTS) -->
+      <div class="cf-filter-popup cf-history-action-menu hidden" id="cf-history-action-menu" role="menu" aria-label="Saved report actions">
+        <button type="button" class="cf-filter-option" data-history-action="open" role="menuitem">
+          <span>Open</span><i data-lucide="external-link" class="visible-icon"></i>
+        </button>
+        <button type="button" class="cf-filter-option" data-history-action="docx" role="menuitem">
+          <span>Word (.docx)</span><i data-lucide="file-text" class="visible-icon"></i>
+        </button>
+        <button type="button" class="cf-filter-option" data-history-action="pdf" role="menuitem">
+          <span>PDF</span><i data-lucide="file-down" class="visible-icon"></i>
+        </button>
+        <button type="button" class="cf-filter-option danger-opt" data-history-action="delete" role="menuitem">
+          <span>Delete</span><i data-lucide="trash-2" class="visible-icon"></i>
+        </button>
+      </div>
+
+      <!-- EXPANDED PREVIEW MODAL (LEFT MINIATURE STRIP + FULL SINGLE PAGE + BOTTOM-RIGHT ZOOM) -->
+      <div class="cf-preview-modal" id="cf-preview-expand-modal" aria-hidden="true" role="dialog" aria-modal="true" aria-label="Expanded Cash Flow Statement Preview">
+        <div class="cf-preview-modal-backdrop" id="cf-expand-backdrop"></div>
+        <div class="cf-preview-modal-dialog">
+          <div class="cf-preview-toolbar cf-expand-header">
+            <div class="cf-preview-title-wrap">
+              <span class="cf-preview-title">Document Preview</span>
+            </div>
+            <div class="cf-expand-page-center">
+              <div class="cf-pv-btn-group">
+                <button type="button" class="cf-pv-btn" id="cf-exp-prev-page" title="Previous page"><i data-lucide="chevron-left"></i></button>
+                <span class="cf-pv-readout" id="cf-exp-page-label">1 / 1</span>
+                <button type="button" class="cf-pv-btn" id="cf-exp-next-page" title="Next page"><i data-lucide="chevron-right"></i></button>
+              </div>
+            </div>
+            <div class="cf-expand-close-wrap">
+              <button type="button" class="cf-pv-btn cf-exp-close-btn" id="cf-exp-close" aria-label="Close expanded preview" title="Close preview">
+                <i data-lucide="x"></i>
+              </button>
+            </div>
+          </div>
+          <div class="cf-preview-modal-body">
+            <aside class="cf-expand-thumbs-sidebar" id="cf-expand-thumbs-list" aria-label="Document pages"></aside>
+            <div class="cf-expand-stage-wrap">
+              <div class="cf-preview-viewport cf-preview-modal-viewport" id="cf-expand-viewport">
+                <div class="cf-expand-single-slot" id="cf-expand-single-slot"></div>
+              </div>
+              <div class="cf-expand-zoom-float" aria-label="Document zoom controls">
+                <div class="cf-pv-btn-group">
+                  <button type="button" class="cf-pv-btn" id="cf-exp-zoom-out" title="Zoom out"><i data-lucide="zoom-out"></i></button>
+                  <span class="cf-pv-readout" id="cf-exp-zoom-label">Fit</span>
+                  <button type="button" class="cf-pv-btn" id="cf-exp-zoom-in" title="Zoom in"><i data-lucide="zoom-in"></i></button>
+                  <button type="button" class="cf-pv-btn" id="cf-exp-zoom-fit" title="Fit entire page">Fit</button>
+                </div>
               </div>
             </div>
           </div>
@@ -414,17 +659,21 @@
     `;
   }
 
+  // ============================================
+  // SHARED CONFIG & FILTERING
+  // ============================================
   function getFilteredTransactions() {
     const q = (state.pickerFilter.search || '').trim().toLowerCase();
     const tType = state.pickerFilter.type || 'all';
     const grp = state.pickerFilter.group || '';
+    const sortCol = state.pickerSort?.column === 'amount' ? 'amount' : 'date';
+    const sortDir = state.pickerSort?.order === 'asc' ? 1 : -1;
 
-    return (state.allTransactions || []).filter((tx) => {
+    const filtered = (state.allTransactions || []).filter((tx) => {
       if (tType !== 'all' && tx.type !== tType) return false;
       if (grp) {
         if (grp.startsWith('source:') && tx.source !== grp.slice(7)) return false;
         if (grp.startsWith('category:') && tx.category !== grp.slice(9)) return false;
-        if (grp.startsWith('event:') && tx.eventName !== grp.slice(6)) return false;
       }
       if (q) {
         const hay = `${tx.date} ${tx.type} ${tx.categoryOrSource} ${tx.description} ${tx.eventName}`.toLowerCase();
@@ -432,72 +681,131 @@
       }
       return true;
     });
+
+    filtered.sort((a, b) => {
+      let cmp = 0;
+      if (sortCol === 'amount') {
+        cmp = (Number(a.amount || 0) - Number(b.amount || 0)) * sortDir;
+        if (cmp !== 0) return cmp;
+        cmp = String(b.date || '').localeCompare(String(a.date || ''));
+      } else {
+        cmp = String(a.date || '').localeCompare(String(b.date || '')) * sortDir;
+        if (cmp !== 0) return cmp;
+        cmp = Number(b.amount || 0) - Number(a.amount || 0);
+      }
+      if (cmp !== 0) return cmp;
+      return (Number(b.id) - Number(a.id)) * (sortDir > 0 ? -1 : 1);
+    });
+
+    return filtered;
   }
 
-  function updateSelectionSummaryUI() {
-    let cnt = 0;
+  function getSelectedFlowTotals() {
     let inflow = 0;
     let outflow = 0;
     for (const tx of state.allTransactions || []) {
       if (!state.selectedIds.has(tx.id)) continue;
-      cnt += 1;
-      if (!tx.isBeginningBalance) {
-        if (tx.type === 'income') inflow += Number(tx.amount || 0);
-        else if (tx.type === 'expense') outflow += Number(tx.amount || 0);
-      }
+      if (tx.isBeginningBalance) continue;
+      if (tx.type === 'income') inflow += Number(tx.amount || 0);
+      else if (tx.type === 'expense') outflow += Number(tx.amount || 0);
     }
+    inflow = round2(inflow);
+    outflow = round2(outflow);
+    return { inflow, outflow, net: round2(inflow - outflow) };
+  }
+
+  function updateSelectionSummaryUI() {
+    let cnt = 0;
+    for (const tx of state.allTransactions || []) {
+      if (state.selectedIds.has(tx.id)) cnt += 1;
+    }
+    const { inflow, outflow } = getSelectedFlowTotals();
     const cntEl = document.getElementById('cf-sel-count');
     const inEl = document.getElementById('cf-sel-inflow');
     const outEl = document.getElementById('cf-sel-outflow');
     if (cntEl) cntEl.textContent = String(cnt);
     if (inEl) inEl.textContent = formatDisplayPeso(inflow);
     if (outEl) outEl.textContent = formatDisplayPeso(outflow);
+    recalculateEndingCashSplit(null);
+    syncStepperStates();
+  }
+
+  function syncGroupFilterPopupUI(closePopup = false) {
+    const grp = state.pickerFilter.group || '';
+    const trigger = document.getElementById('cf-tx-group-trigger');
+    const lbl = document.getElementById('cf-tx-group-label');
+    const menu = document.getElementById('cf-tx-group-menu');
+
+    let displayText = 'All Categories & Sources';
+    if (grp.startsWith('source:')) displayText = grp.slice(7);
+    else if (grp.startsWith('category:')) displayText = grp.slice(9);
+
+    if (lbl) lbl.textContent = displayText;
+    if (trigger) trigger.classList.toggle('filtered', Boolean(grp));
+    document.querySelectorAll('#cf-tx-group-menu .cf-filter-option').forEach((opt) => {
+      const isSel = (opt.dataset.group || '') === grp;
+      opt.classList.toggle('active', isSel);
+      opt.setAttribute('aria-checked', isSel ? 'true' : 'false');
+    });
+    if (closePopup && menu) {
+      menu.classList.add('hidden');
+      if (trigger) trigger.setAttribute('aria-expanded', 'false');
+    }
   }
 
   function populatePickerGroupFilter() {
-    const sel = document.getElementById('cf-tx-group-filter');
-    if (!sel) return;
-    const prev = sel.value;
+    const menu = document.getElementById('cf-tx-group-menu');
+    if (!menu) return;
 
-    const events = state.metadata?.events || [];
     const sources = state.metadata?.sources || [];
     const categories = state.metadata?.categories || [];
+    const cur = state.pickerFilter.group || '';
 
-    const opts = ['<option value="">All Categories &amp; Events</option>'];
-    if (events.length > 0) {
-      opts.push('<optgroup label="Events / Activities">');
-      events.forEach((ev) => {
-        opts.push(`<option value="event:${escHtml(ev)}">${escHtml(ev)}</option>`);
-      });
-      opts.push('</optgroup>');
-    }
+    const parts = [
+      `<button type="button" class="cf-filter-option ${cur === '' ? 'active' : ''}" data-group="" role="menuitemradio" aria-checked="${cur === '' ? 'true' : 'false'}">
+        <span>All Categories &amp; Sources</span><i data-lucide="check"></i>
+      </button>`,
+    ];
+
     if (sources.length > 0) {
-      opts.push('<optgroup label="Income Sources">');
+      parts.push('<div class="cf-filter-group-heading">Income Sources</div>');
       sources.forEach((src) => {
-        opts.push(`<option value="source:${escHtml(src)}">${escHtml(src)}</option>`);
+        const val = `source:${src}`;
+        const active = cur === val;
+        parts.push(`<button type="button" class="cf-filter-option ${active ? 'active' : ''}" data-group="${escHtml(val)}" role="menuitemradio" aria-checked="${active ? 'true' : 'false'}">
+          <span>${escHtml(src)}</span><i data-lucide="check"></i>
+        </button>`);
       });
-      opts.push('</optgroup>');
-    }
-    if (categories.length > 0) {
-      opts.push('<optgroup label="Expense Categories">');
-      categories.forEach((cat) => {
-        opts.push(`<option value="category:${escHtml(cat)}">${escHtml(cat)}</option>`);
-      });
-      opts.push('</optgroup>');
     }
 
-    sel.innerHTML = opts.join('');
-    if (prev) sel.value = prev;
+    if (categories.length > 0) {
+      parts.push('<div class="cf-filter-group-heading">Expense Categories</div>');
+      categories.forEach((cat) => {
+        const val = `category:${cat}`;
+        const active = cur === val;
+        parts.push(`<button type="button" class="cf-filter-option ${active ? 'active' : ''}" data-group="${escHtml(val)}" role="menuitemradio" aria-checked="${active ? 'true' : 'false'}">
+          <span>${escHtml(cat)}</span><i data-lucide="check"></i>
+        </button>`);
+      });
+    }
+
+    menu.innerHTML = parts.join('');
+    syncGroupFilterPopupUI(false);
+    if (typeof lucide !== 'undefined') lucide.createIcons();
   }
 
   function renderTransactionPickerRows() {
     const tbody = document.getElementById('cf-picker-tbody');
     const masterCb = document.getElementById('cf-tx-check-all');
+    const visLabel = document.getElementById('cf-visible-count-label');
     if (!tbody) return;
 
     const visible = getFilteredTransactions();
+    const total = (state.allTransactions || []).length;
+    if (visLabel) visLabel.textContent = `${visible.length} of ${total} shown`;
+
     if (visible.length === 0) {
-      tbody.innerHTML = '<tr><td colspan="6" style="text-align: center; color: var(--text-muted); padding: 24px;">No transactions match your search/filter.</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="5" style="text-align: center; color: var(--text-muted); padding: 26px;">No transactions match your search or filters.</td></tr>';
       if (masterCb) masterCb.checked = false;
       updateSelectionSummaryUI();
       return;
@@ -508,30 +816,262 @@
 
     tbody.innerHTML = visible.map((tx) => {
       const checked = state.selectedIds.has(tx.id);
-      const descText = tx.description || tx.categoryOrSource || '—';
+      const rawDesc = typeof tx.description === 'string' && tx.description.trim()
+        ? tx.description.trim()
+        : (tx.categoryOrSource || '').trim();
+      const escDesc = escHtml(rawDesc);
+      const descCellHtml = rawDesc
+        ? `<td class="records-desc-cell"><span class="records-desc-wrap" data-raw-desc="${escDesc}"><span class="records-desc-text">${escDesc}</span></span></td>`
+        : `<td class="records-desc-cell tx-desc-empty">No description</td>`;
+      const typeCls = tx.type === 'income' ? 'income' : 'expense';
+      const dateLabel = typeof formatDate === 'function' ? formatDate(tx.date) : escHtml(tx.date);
       return `
-        <tr class="cf-tx-row ${checked ? 'selected' : ''}" data-tx-id="${tx.id}">
+        <tr class="cf-tx-row ${checked ? 'selected row-selected' : ''}" data-tx-id="${tx.id}">
           <td>
-            <input type="checkbox" class="cf-tx-check cf-row-cb" data-tx-id="${tx.id}" ${checked ? 'checked' : ''} aria-label="Select transaction ${tx.id}">
+            <input type="checkbox" class="bulk-select-check cf-row-cb" data-tx-id="${tx.id}" ${checked ? 'checked' : ''} aria-label="Select transaction ${tx.id}">
           </td>
-          <td>${escHtml(tx.date)}</td>
-          <td><span class="cf-tx-type-pill ${tx.type === 'income' ? 'income' : 'expense'}">${escHtml(tx.type)}</span></td>
-          <td>${escHtml(tx.categoryOrSource)}</td>
-          <td>${escHtml(descText)}</td>
-          <td style="text-align: right; font-weight: 600;">${formatDisplayPeso(tx.amount)}</td>
+          <td>${dateLabel}</td>
+          <td title="${escHtml(tx.categoryOrSource)}">${escHtml(tx.categoryOrSource)}</td>
+          ${descCellHtml}
+          <td class="cf-amount ${typeCls}" style="font-weight: 600;">${formatDisplayPeso(tx.amount)}</td>
         </tr>
       `;
     }).join('');
+
+    if (typeof window.syncTableDescTruncation === 'function') {
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => window.syncTableDescTruncation('cf-picker-tbody'));
+      } else {
+        window.syncTableDescTruncation('cf-picker-tbody');
+      }
+    }
 
     updateSelectionSummaryUI();
   }
 
   function getSelectedSectionsFromUI() {
-    const out = {};
-    document.querySelectorAll('#cf-sections-grid input[type="checkbox"][data-section]').forEach((cb) => {
-      out[cb.dataset.section] = cb.checked;
-    });
-    return out;
+    const begCb = document.getElementById('cf-sec-beginning');
+    const endCb = document.getElementById('cf-sec-ending');
+    return {
+      beginningBalance: begCb ? Boolean(begCb.checked) : true,
+      groupTransactions: true,
+      totalFund: true,
+      endingCashSplit: endCb ? Boolean(endCb.checked) : true,
+    };
+  }
+
+  function computeCurrentTargetTotalFund() {
+    const begEnabled = Boolean(document.getElementById('cf-sec-beginning')?.checked ?? true);
+    const begBal = begEnabled ? (parseOptionalNum(document.getElementById('cf-cfg-beg-balance')?.value) || 0) : 0;
+    const { net } = getSelectedFlowTotals();
+    return round2(begBal + net);
+  }
+
+  function handleBeginningFieldEdit(editedKey) {
+    const totalEl = document.getElementById('cf-cfg-beg-balance');
+    const handEl = document.getElementById('cf-cfg-beg-hand');
+    const bankEl = document.getElementById('cf-cfg-beg-bank');
+    if (!totalEl || !handEl || !bankEl) return;
+
+    const total = parseOptionalNum(totalEl.value);
+    const hand = parseOptionalNum(handEl.value);
+    const bank = parseOptionalNum(bankEl.value);
+
+    const editedVal = editedKey === 'total' ? total : (editedKey === 'hand' ? hand : bank);
+    state.begManual[editedKey] = editedVal !== null;
+
+    if (editedKey === 'total') {
+      if (total === null) {
+        if (state.begAutoField === 'hand') { handEl.value = ''; state.begAutoField = null; }
+        else if (state.begAutoField === 'bank') { bankEl.value = ''; state.begAutoField = null; }
+      } else if (hand !== null && (!state.begManual.bank || state.begAutoField === 'bank')) {
+        bankEl.value = formatInputNum(round2(total - hand));
+        state.begAutoField = 'bank';
+        state.begManual.bank = false;
+      } else if (bank !== null && (!state.begManual.hand || state.begAutoField === 'hand')) {
+        handEl.value = formatInputNum(round2(total - bank));
+        state.begAutoField = 'hand';
+        state.begManual.hand = false;
+      }
+    } else if (editedKey === 'hand') {
+      if (hand === null) {
+        if (state.begAutoField === 'bank') { bankEl.value = ''; state.begAutoField = null; }
+        else if (state.begAutoField === 'total') {
+          totalEl.value = bank !== null ? formatInputNum(bank) : '';
+          if (bank === null) state.begAutoField = null;
+        }
+      } else if (total !== null && state.begManual.total && state.begAutoField !== 'total') {
+        bankEl.value = formatInputNum(round2(total - hand));
+        state.begAutoField = 'bank';
+        state.begManual.bank = false;
+      } else if (bank !== null) {
+        totalEl.value = formatInputNum(round2(hand + bank));
+        state.begAutoField = 'total';
+        state.begManual.total = false;
+      }
+    } else if (editedKey === 'bank') {
+      if (bank === null) {
+        if (state.begAutoField === 'hand') { handEl.value = ''; state.begAutoField = null; }
+        else if (state.begAutoField === 'total') {
+          totalEl.value = hand !== null ? formatInputNum(hand) : '';
+          if (hand === null) state.begAutoField = null;
+        }
+      } else if (total !== null && state.begManual.total && state.begAutoField !== 'total') {
+        handEl.value = formatInputNum(round2(total - bank));
+        state.begAutoField = 'hand';
+        state.begManual.hand = false;
+      } else if (hand !== null) {
+        totalEl.value = formatInputNum(round2(hand + bank));
+        state.begAutoField = 'total';
+        state.begManual.total = false;
+      }
+    }
+
+    recalculateEndingCashSplit(null);
+  }
+
+  function recalculateEndingCashSplit(editedEndSide = null) {
+    const endHandEl = document.getElementById('cf-cfg-end-hand');
+    const endBankEl = document.getElementById('cf-cfg-end-bank');
+    const targetLbl = document.getElementById('cf-end-total-readout');
+    const targetTotal = computeCurrentTargetTotalFund();
+
+    if (targetLbl) targetLbl.textContent = formatDisplayPeso(targetTotal);
+    if (!endHandEl || !endBankEl) return;
+
+    if (editedEndSide === 'hand') {
+      const val = parseOptionalNum(endHandEl.value);
+      if (val === null) {
+        state.endingCashMode = 'auto';
+        endBankEl.value = '';
+        recalculateEndingCashSplit(null);
+        return;
+      }
+      state.endingCashMode = 'manual-hand';
+      endBankEl.value = formatInputNum(round2(targetTotal - val));
+      return;
+    }
+
+    if (editedEndSide === 'bank') {
+      const val = parseOptionalNum(endBankEl.value);
+      if (val === null) {
+        state.endingCashMode = 'auto';
+        endHandEl.value = '';
+        recalculateEndingCashSplit(null);
+        return;
+      }
+      state.endingCashMode = 'manual-bank';
+      endHandEl.value = formatInputNum(round2(targetTotal - val));
+      return;
+    }
+
+    // Automatic refresh when Beginning Balance or selected transactions change
+    if (state.endingCashMode === 'manual-hand') {
+      const curHand = parseOptionalNum(endHandEl.value);
+      if (curHand !== null) {
+        endBankEl.value = formatInputNum(round2(targetTotal - curHand));
+        return;
+      }
+      state.endingCashMode = 'auto';
+    } else if (state.endingCashMode === 'manual-bank') {
+      const curBank = parseOptionalNum(endBankEl.value);
+      if (curBank !== null) {
+        endHandEl.value = formatInputNum(round2(targetTotal - curBank));
+        return;
+      }
+      state.endingCashMode = 'auto';
+    }
+
+    const begEnabled = Boolean(document.getElementById('cf-sec-beginning')?.checked ?? true);
+    const begBal = begEnabled ? parseOptionalNum(document.getElementById('cf-cfg-beg-balance')?.value) : null;
+    const begHand = begEnabled ? parseOptionalNum(document.getElementById('cf-cfg-beg-hand')?.value) : null;
+    const begBank = begEnabled ? parseOptionalNum(document.getElementById('cf-cfg-beg-bank')?.value) : null;
+
+    if (begHand !== null || begBank !== null) {
+      const { net } = getSelectedFlowTotals();
+      const bHand = begHand !== null ? begHand : round2((begBal || 0) - (begBank || 0));
+      const bBank = begBank !== null ? begBank : round2((begBal || 0) - bHand);
+      let eHand = round2(bHand + net);
+      if (eHand < 0 && bBank > 0) {
+        eHand = 0; // Cash on Hand depleted first; remainder deducted from Cash on Bank
+      }
+      const eBank = round2(targetTotal - eHand);
+      endHandEl.value = formatInputNum(eHand);
+      endBankEl.value = formatInputNum(eBank);
+    } else {
+      endHandEl.value = '';
+      endBankEl.value = '';
+    }
+  }
+
+  function applyAutoTypeFilterOnSelection() {
+    const selectedNonBeg = (state.allTransactions || []).filter(
+      (tx) => state.selectedIds.has(tx.id) && !tx.isBeginningBalance
+    );
+
+    if (selectedNonBeg.length === 0) {
+      state.userTypeFilterLocked = false;
+      if (state.pickerFilter.type !== 'all') {
+        state.pickerFilter.type = 'all';
+        syncTypeFilterPopupUI(true);
+        renderTransactionPickerRows();
+      }
+      return;
+    }
+
+    if (state.userTypeFilterLocked) return;
+
+    const types = new Set(selectedNonBeg.map((t) => t.type));
+    if (types.size === 1) {
+      const onlyType = Array.from(types)[0];
+      if (onlyType && state.pickerFilter.type !== onlyType) {
+        state.pickerFilter.type = onlyType;
+        syncTypeFilterPopupUI(true);
+        renderTransactionPickerRows();
+      }
+    }
+  }
+
+  function syncPaperSizeUI(closePopup = false) {
+    const spec = getPaperSpec();
+    const root = document.getElementById('page-cashflow-report');
+    const modal = document.getElementById('cf-preview-expand-modal');
+    if (root) root.setAttribute('data-paper-size', spec.id);
+    if (modal) modal.setAttribute('data-paper-size', spec.id);
+
+    let printStyleEl = document.getElementById('cf-print-page-style');
+    if (!printStyleEl && typeof document !== 'undefined' && document.head) {
+      printStyleEl = document.createElement('style');
+      printStyleEl.id = 'cf-print-page-style';
+      document.head.appendChild(printStyleEl);
+    }
+    if (printStyleEl) {
+      printStyleEl.textContent = spec.printCss;
+    }
+
+    const edSel = document.getElementById('cf-ed-pagesize-select');
+    if (edSel && edSel.value !== spec.id) edSel.value = spec.id;
+  }
+
+  function setPaperSize(nextSize, { triggerPreview = true, reflowEditor = true, closePopup = true } = {}) {
+    const normalized = normalizePaperSize(nextSize);
+    const changed = state.pageSize !== normalized;
+    state.pageSize = normalized;
+    syncPaperSizeUI(closePopup);
+
+    if (!changed) return;
+
+    if (state.previewDocumentHtml) {
+      renderPreviewDOM();
+    }
+    if (triggerPreview) {
+      scheduleLivePreview(80);
+    }
+    if (reflowEditor && Array.isArray(state.pageEditors) && state.pageEditors.length > 0 && state.stage === 'edit') {
+      reflowEditorPages();
+    } else if (state.stage === 'edit') {
+      updatePageMetrics();
+    }
   }
 
   function readConfigFromUI() {
@@ -539,11 +1079,18 @@
       title: document.getElementById('cf-cfg-title')?.value?.trim() || DEFAULT_TITLE,
       reportDate: document.getElementById('cf-cfg-report-date')?.value || todayIso(),
       customGroupHeading: document.getElementById('cf-cfg-group-heading')?.value?.trim() || '',
+      pageSize: normalizePaperSize(state.pageSize),
       selectedTransactionIds: Array.from(state.selectedIds),
       sections: getSelectedSectionsFromUI(),
+      beginningReconciliation: {
+        manualMode: true,
+        beginningBalance: document.getElementById('cf-cfg-beg-balance')?.value ?? '',
+        cashOnHand: document.getElementById('cf-cfg-beg-hand')?.value ?? '',
+        cashOnBank: document.getElementById('cf-cfg-beg-bank')?.value ?? '',
+      },
       cashReconciliation: {
-        endingCashOnHand: document.getElementById('cf-cfg-end-hand')?.value || '',
-        endingCashOnBank: document.getElementById('cf-cfg-end-bank')?.value || '',
+        endingCashOnHand: document.getElementById('cf-cfg-end-hand')?.value ?? '',
+        endingCashOnBank: document.getElementById('cf-cfg-end-bank')?.value ?? '',
       },
       signatories: {
         preparedBy: {
@@ -567,20 +1114,51 @@
     };
   }
 
+  function buildPayloadKey(cfg) {
+    const sortedIds = [...(cfg.selectedTransactionIds || [])].map(Number).sort((a, b) => a - b);
+    return JSON.stringify({
+      title: cfg.title,
+      reportDate: cfg.reportDate,
+      customGroupHeading: cfg.customGroupHeading,
+      pageSize: normalizePaperSize(cfg.pageSize),
+      selectedTransactionIds: sortedIds,
+      sections: cfg.sections,
+      beginningReconciliation: cfg.beginningReconciliation,
+      cashReconciliation: cfg.cashReconciliation,
+      signatories: cfg.signatories,
+    });
+  }
+
   function applyConfigToUI(cfg) {
     if (!cfg) return;
     const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v ?? ''; };
     setVal('cf-cfg-title', cfg.title || DEFAULT_TITLE);
     setVal('cf-cfg-report-date', cfg.reportDate || todayIso());
     setVal('cf-cfg-group-heading', cfg.customGroupHeading || '');
+    setPaperSize(cfg.pageSize || 'folio', { triggerPreview: false, reflowEditor: false, closePopup: true });
+    setVal('cf-cfg-beg-balance', cfg.beginningReconciliation?.beginningBalance ?? '');
+    setVal('cf-cfg-beg-hand', cfg.beginningReconciliation?.cashOnHand ?? '');
+    setVal('cf-cfg-beg-bank', cfg.beginningReconciliation?.cashOnBank ?? '');
     setVal('cf-cfg-end-hand', cfg.cashReconciliation?.endingCashOnHand ?? '');
     setVal('cf-cfg-end-bank', cfg.cashReconciliation?.endingCashOnBank ?? '');
 
-    document.querySelectorAll('#cf-sections-grid input[type="checkbox"][data-section]').forEach((cb) => {
-      if (cfg.sections && Object.prototype.hasOwnProperty.call(cfg.sections, cb.dataset.section)) {
-        cb.checked = Boolean(cfg.sections[cb.dataset.section]);
-      }
-    });
+    state.begManual = {
+      total: parseOptionalNum(cfg.beginningReconciliation?.beginningBalance) !== null,
+      hand: parseOptionalNum(cfg.beginningReconciliation?.cashOnHand) !== null,
+      bank: parseOptionalNum(cfg.beginningReconciliation?.cashOnBank) !== null,
+    };
+    state.begAutoField = null;
+    state.endingCashMode =
+      parseOptionalNum(cfg.cashReconciliation?.endingCashOnHand) !== null ? 'manual-hand' : 'auto';
+
+    const begCb = document.getElementById('cf-sec-beginning');
+    const endCb = document.getElementById('cf-sec-ending');
+    if (begCb && cfg.sections && Object.prototype.hasOwnProperty.call(cfg.sections, 'beginningBalance')) {
+      begCb.checked = Boolean(cfg.sections.beginningBalance);
+    }
+    if (endCb && cfg.sections && Object.prototype.hasOwnProperty.call(cfg.sections, 'endingCashSplit')) {
+      endCb.checked = Boolean(cfg.sections.endingCashSplit);
+    }
 
     setVal('cf-sig-prep-name', cfg.signatories?.preparedBy?.name || '');
     setVal('cf-sig-prep-pos', cfg.signatories?.preparedBy?.position || '');
@@ -593,50 +1171,687 @@
     setVal('cf-sig-adv-name', cfg.signatories?.adviser?.name || '');
     setVal('cf-sig-adv-pos', cfg.signatories?.adviser?.position || '');
 
+    syncAdviserInputState();
     syncReconciliationVisibility();
+  }
+
+  function syncAdviserInputState() {
+    const enabled = Boolean(document.getElementById('cf-sig-adv-enabled')?.checked);
+    const advName = document.getElementById('cf-sig-adv-name');
+    const advPos = document.getElementById('cf-sig-adv-pos');
+    const advRow = document.getElementById('cf-sig-adv-row');
+    const addBtn = document.getElementById('cf-btn-add-adviser');
+    if (advName) advName.disabled = !enabled;
+    if (advPos) advPos.disabled = !enabled;
+    if (advRow) advRow.classList.toggle('hidden', !enabled);
+    if (addBtn) addBtn.classList.toggle('hidden', enabled);
   }
 
   function syncReconciliationVisibility() {
     const sections = getSelectedSectionsFromUI();
-    const box = document.getElementById('cf-reconciliation-box');
-    if (box) {
-      box.classList.toggle('hidden', !sections.endingCashSplit);
+    const begEnabled = sections.beginningBalance !== false;
+    const endEnabled = Boolean(sections.endingCashSplit);
+
+    const begBox = document.getElementById('cf-beg-reconciliation-box');
+    const begFields = document.getElementById('cf-beg-fields');
+    if (begBox) begBox.classList.toggle('is-disabled', !begEnabled);
+    if (begFields) begFields.classList.toggle('hidden', !begEnabled);
+
+    const endBox = document.getElementById('cf-reconciliation-box');
+    const endFields = document.getElementById('cf-end-fields');
+    if (endBox) endBox.classList.toggle('is-disabled', !endEnabled);
+    if (endFields) endFields.classList.toggle('hidden', !endEnabled);
+
+    recalculateEndingCashSplit(null);
+  }
+
+  // ============================================
+  // 3-STEP NAVIGATION & MOBILE PANE SWITCHER
+  // ============================================
+  function syncStepperStates() {
+    const t1 = document.getElementById('cf-tab-step1');
+    const t2 = document.getElementById('cf-tab-step2');
+    const t3 = document.getElementById('cf-tab-edit');
+    const n1 = document.getElementById('cf-num-step1');
+    const n2 = document.getElementById('cf-num-step2');
+    const n3 = document.getElementById('cf-num-edit');
+    const hasSelections = state.selectedIds.size > 0;
+    const hasDoc = Boolean(state.documentJson);
+
+    [t1, t2, t3].forEach((b) => b && b.classList.remove('active', 'completed'));
+    if (t3) t3.disabled = !(hasSelections || hasDoc);
+
+    if (state.stage === 'step1') {
+      if (t1) t1.classList.add('active');
+    } else if (state.stage === 'step2') {
+      if (t2) t2.classList.add('active');
+      if (t1 && hasSelections) t1.classList.add('completed');
+    } else if (state.stage === 'edit') {
+      if (t3) t3.classList.add('active');
+      if (t1 && hasSelections) t1.classList.add('completed');
+      if (t2 && (hasSelections || hasDoc)) t2.classList.add('completed');
+    }
+
+    if (n1) n1.textContent = t1?.classList.contains('completed') ? '✓' : '1';
+    if (n2) n2.textContent = t2?.classList.contains('completed') ? '✓' : '2';
+    if (n3) n3.textContent = '3';
+  }
+
+  function setMobilePane(pane) {
+    state.mobilePane = pane === 'preview' ? 'preview' : 'config';
+    const wrap = document.getElementById('cf-workspace-wrap');
+    if (wrap) wrap.dataset.mobilePane = state.mobilePane;
+    document.querySelectorAll('.cf-mobile-pane-btn').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.pane === state.mobilePane);
+    });
+    if (state.mobilePane === 'preview') {
+      requestAnimationFrame(() => applyPreviewScaleAndPagination());
     }
   }
 
   function setStage(stage) {
     if (stage === 'edit' && !state.documentJson) {
-      showToast('Select records and generate a statement first.', 'warning');
-      return;
+      showToast('Select transactions in Step 1 before opening Edit & Export.', 'warning');
+      stage = 'step1';
     }
+
     state.stage = stage;
-
-    document.querySelectorAll('.cf-stage-tab').forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset.stage === stage);
-    });
-    document.querySelectorAll('.cf-stage-panel').forEach((panel) => {
-      panel.classList.toggle('active', panel.id === `cf-stage-${stage}`);
-    });
-
-    const hasDoc = Boolean(state.documentJson);
-    const tabEdit = document.getElementById('cf-tab-edit');
-    if (tabEdit) tabEdit.disabled = !hasDoc;
+    const workspace = document.getElementById('cf-workspace-wrap');
+    const editPanel = document.getElementById('cf-stage-edit');
+    const step1Panel = document.getElementById('cf-step-step1');
+    const step2Panel = document.getElementById('cf-step-step2');
 
     if (stage === 'edit') {
+      if (workspace) workspace.classList.remove('active');
+      if (editPanel) editPanel.classList.add('active');
       syncEditorToolbarUI();
       updatePageMetrics();
+    } else {
+      if (editPanel) editPanel.classList.remove('active');
+      if (workspace) workspace.classList.add('active');
+      if (step1Panel) step1Panel.classList.toggle('active', stage === 'step1');
+      if (step2Panel) step2Panel.classList.toggle('active', stage === 'step2');
+      requestAnimationFrame(() => applyPreviewScaleAndPagination());
     }
+
+    syncStepperStates();
     if (typeof lucide !== 'undefined') lucide.createIcons();
   }
 
-  function syncStatusAndDirtyUI() {
-    const badge = document.getElementById('cf-editor-status-badge');
-    const label = state.status === 'final' ? 'Final' : 'Draft';
-    if (badge) {
-      badge.className = `cf-status-badge ${state.status === 'final' ? 'final' : 'draft'}`;
-      badge.textContent = label;
+  // ============================================
+  // LIVE JPCS FOLIO PREVIEW (WORD-STYLE PAGES WITH HEADER + FOOTER)
+  // ============================================
+  function updatePreviewBadge(mode, text) {
+    const badge = document.getElementById('cf-preview-sync-badge');
+    if (!badge) return;
+    badge.className = `cf-preview-sync-badge ${mode}`;
+    badge.textContent = text;
+  }
+
+  function computeScaleForViewport(viewportEl, zoomSetting) {
+    if (!viewportEl) return 0.72;
+    const spec = getPaperSpec();
+    const availW = Math.max(220, (viewportEl.clientWidth || 640) - 28);
+    const fitScale = Math.min(1.0, Math.max(0.32, availW / spec.widthPx));
+    if (zoomSetting === 'fit') return fitScale;
+    return Math.min(1.5, Math.max(0.4, Number(zoomSetting) || fitScale));
+  }
+
+  function measureBlockHeight(el) {
+    if (!el) return 0;
+    const rect = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+    const rawH = (rect && rect.height) ? rect.height : (el.offsetHeight || 0);
+    if (!rawH) return 0;
+    let mb = 0;
+    if (typeof window.getComputedStyle === 'function') {
+      const cs = window.getComputedStyle(el);
+      mb = parseFloat(cs?.marginBottom) || 0;
+    }
+    return rawH + mb;
+  }
+
+  function isSpacerBlock(el) {
+    if (!el || el.tagName !== 'P') return false;
+    return (el.textContent || '').trim() === '' && !el.querySelector('img, table, br');
+  }
+
+  function serializeTableShell(tableEl, colgroupHtml, theadHtml, rowHtmlList) {
+    const attrs = [];
+    if (tableEl.className) attrs.push(`class="${escHtml(tableEl.className)}"`);
+    const variant = tableEl.getAttribute('data-table-variant');
+    if (variant) attrs.push(`data-table-variant="${escHtml(variant)}"`);
+    const widths = tableEl.getAttribute('data-col-widths');
+    if (widths) attrs.push(`data-col-widths="${escHtml(widths)}"`);
+    return `<table ${attrs.join(' ')}>${colgroupHtml}${theadHtml}<tbody>${rowHtmlList.join('')}</tbody></table>`;
+  }
+
+  function paginateDocumentHtml(htmlString) {
+    const cleanHtml = String(htmlString || '').trim();
+    if (!cleanHtml) return [];
+
+    const measurer = document.getElementById('cf-preview-measurer');
+    if (!measurer) return [cleanHtml];
+
+    measurer.innerHTML = cleanHtml;
+    const children = Array.from(measurer.children || []);
+    if (children.length === 0) {
+      measurer.innerHTML = '';
+      return [cleanHtml];
     }
 
+    const budgetPx = getPaperSpec().budgetPx;
+    const pages = [];
+    let curChunks = [];
+    let curHeight = 0;
+
+    const flushPage = () => {
+      if (curChunks.length > 0) {
+        pages.push(curChunks.join(''));
+        curChunks = [];
+        curHeight = 0;
+      }
+    };
+
+    for (const el of children) {
+      if (el.classList?.contains('cf-page-break') || el.getAttribute?.('data-page-break') === 'true') {
+        flushPage();
+        continue;
+      }
+
+      if (curChunks.length === 0 && isSpacerBlock(el)) {
+        continue;
+      }
+
+      const elHeight = measureBlockHeight(el);
+      if (elHeight <= 0) {
+        curChunks.push(el.outerHTML);
+        continue;
+      }
+
+      if (el.tagName === 'TABLE') {
+        if (curHeight + elHeight <= budgetPx) {
+          curChunks.push(el.outerHTML);
+          curHeight += elHeight;
+          continue;
+        }
+
+        const variant = el.getAttribute?.('data-table-variant') || '';
+        const keepTogether = variant === 'borderless' || elHeight <= budgetPx * 0.42;
+        if (keepTogether) {
+          if (curChunks.length > 0) flushPage();
+          curChunks.push(el.outerHTML);
+          curHeight += elHeight;
+          continue;
+        }
+
+        // Tall bordered ledger/breakdown table: split cleanly by row (never slice a <tr>)
+        const colgroup = el.querySelector('colgroup')?.outerHTML || '';
+        const theadEl = el.querySelector('thead');
+        const theadHtml = theadEl ? theadEl.outerHTML : '';
+        const theadH = theadEl ? measureBlockHeight(theadEl) : 0;
+        const rows = Array.from(el.querySelectorAll('tbody > tr'));
+
+        if (rows.length === 0) {
+          if (curChunks.length > 0) flushPage();
+          curChunks.push(el.outerHTML);
+          curHeight += elHeight;
+          continue;
+        }
+
+        let curRows = [];
+        if (curHeight + theadH > budgetPx && curChunks.length > 0) {
+          flushPage();
+        }
+        if (theadH > 0) curHeight += theadH;
+
+        for (const tr of rows) {
+          const rh = measureBlockHeight(tr) || 26;
+          if (curHeight + rh > budgetPx) {
+            if (curRows.length > 0) {
+              curChunks.push(serializeTableShell(el, colgroup, theadHtml, curRows));
+              curRows = [];
+            }
+            flushPage();
+            curHeight = theadH;
+          }
+          curRows.push(tr.outerHTML);
+          curHeight += rh;
+        }
+        if (curRows.length > 0) {
+          curChunks.push(serializeTableShell(el, colgroup, theadHtml, curRows));
+          curHeight += 8; // table bottom margin
+        }
+        continue;
+      }
+
+      if (curChunks.length > 0 && curHeight + elHeight > budgetPx) {
+        flushPage();
+        if (isSpacerBlock(el)) continue;
+      }
+
+      curChunks.push(el.outerHTML);
+      curHeight += elHeight;
+    }
+
+    flushPage();
+    measurer.innerHTML = '';
+    return pages.length > 0 ? pages : [cleanHtml];
+  }
+
+  function buildTemplateHeaderChrome() {
+    return '<div class="cf-template-header-chrome" title="Official BatStateU / JPCS Lipa Chapter Letterhead (Template)"><img src="assets/images/cashflow-template-bg.png" alt="" class="cf-template-chrome-img cf-template-chrome-img-top" draggable="false"></div>';
+  }
+
+  function buildTemplateFooterChrome() {
+    return '<div class="cf-template-footer-chrome" title="Official JPCS Footer Artwork (Template)"><img src="assets/images/cashflow-template-bg.png" alt="" class="cf-template-chrome-img cf-template-chrome-img-bottom" draggable="false"></div>';
+  }
+
+  function buildSheetMarkup(pageHtml, pageIndex) {
+    return `
+      <div class="cf-doc-sheet cf-doc-sheet-page" data-page-index="${pageIndex}">
+        ${buildTemplateHeaderChrome()}
+        <div class="cf-preview-doc-mount">
+          <div class="cf-doc-content">${pageHtml}</div>
+        </div>
+        ${buildTemplateFooterChrome()}
+      </div>
+    `;
+  }
+
+  function buildPagesStackHtml(pages) {
+    return pages.map((pageHtml, idx) => `
+      <div class="cf-word-page-frame" data-page-index="${idx + 1}">
+        ${buildSheetMarkup(pageHtml, idx + 1)}
+      </div>
+    `).join('');
+  }
+
+  function syncTypeFilterPopupUI(closePopup = false) {
+    const labelMap = { all: 'All', income: 'Income', expense: 'Expense' };
+    const t = state.pickerFilter.type || 'all';
+    const trigger = document.getElementById('cf-tx-type-trigger');
+    const lbl = document.getElementById('cf-tx-type-label');
+    const menu = document.getElementById('cf-tx-type-menu');
+    if (lbl) lbl.textContent = labelMap[t] || 'All';
+    if (trigger) trigger.classList.toggle('filtered', t !== 'all');
+    document.querySelectorAll('#cf-tx-type-menu .cf-filter-option').forEach((opt) => {
+      const isSel = opt.dataset.type === t;
+      opt.classList.toggle('active', isSel);
+      opt.setAttribute('aria-checked', isSel ? 'true' : 'false');
+    });
+    if (closePopup && menu) {
+      menu.classList.add('hidden');
+      if (trigger) trigger.setAttribute('aria-expanded', 'false');
+    }
+  }
+
+  function applyScaleToPagesStack({ viewportId, wrapId, stackId, zoomLabelId, pageLabelId, zoomSetting, activePage }) {
+    const viewport = document.getElementById(viewportId);
+    const wrap = document.getElementById(wrapId);
+    const stack = document.getElementById(stackId);
+    if (!viewport || !wrap || !stack) return { activePage: 1, scale: 0.72, total: 1 };
+
+    const spec = getPaperSpec();
+    const total = Math.max(1, state.previewPagesHtml.length || 1);
+    const scale = computeScaleForViewport(viewport, zoomSetting);
+    stack.dataset.currentScale = String(scale);
+    stack.style.transform = `scale(${scale})`;
+
+    const fallbackHeight = total * spec.heightPx + Math.max(0, total - 1) * FOLIO_PAGE_GAP_PX;
+    const naturalHeight = Math.max(spec.heightPx, stack.scrollHeight || fallbackHeight);
+    wrap.style.width = `${Math.round(spec.widthPx * scale)}px`;
+    wrap.style.height = `${Math.round(naturalHeight * scale)}px`;
+
+    const clampedPage = Math.min(Math.max(1, activePage), total);
+    const zLbl = document.getElementById(zoomLabelId);
+    if (zLbl) zLbl.textContent = zoomSetting === 'fit' ? `${Math.round(scale * 100)}% (Fit)` : `${Math.round(scale * 100)}%`;
+    const pLbl = document.getElementById(pageLabelId);
+    if (pLbl) pLbl.textContent = `${clampedPage} / ${total}`;
+
+    return { activePage: clampedPage, scale, total };
+  }
+
+  function applyPreviewScaleAndPagination() {
+    if (!state.previewDocumentHtml) return;
+
+    const res = applyScaleToPagesStack({
+      viewportId: 'cf-preview-viewport',
+      wrapId: 'cf-preview-scale-wrap',
+      stackId: 'cf-preview-pages-stack',
+      zoomLabelId: 'cf-pv-zoom-label',
+      pageLabelId: 'cf-pv-page-label',
+      zoomSetting: state.previewZoom,
+      activePage: state.previewActivePage,
+    });
+    state.previewPageCount = res.total;
+    state.previewActivePage = res.activePage;
+
+    const prevBtn = document.getElementById('cf-pv-prev-page');
+    const nextBtn = document.getElementById('cf-pv-next-page');
+    if (prevBtn) prevBtn.disabled = state.previewActivePage <= 1;
+    if (nextBtn) nextBtn.disabled = state.previewActivePage >= state.previewPageCount;
+
+    if (state.expandOpen) {
+      applyExpandedPreviewScale();
+    }
+    syncViewportPanState(document.getElementById('cf-preview-viewport'));
+  }
+
+  function renderExpandedThumbnails() {
+    const thumbsEl = document.getElementById('cf-expand-thumbs-list');
+    if (!thumbsEl) return;
+    const pages = state.previewPagesHtml || [];
+    const active = Math.min(Math.max(1, state.previewActivePage), Math.max(1, pages.length));
+    thumbsEl.innerHTML = pages.map((pageHtml, idx) => {
+      const pNum = idx + 1;
+      return `
+        <button type="button" class="cf-expand-thumb-item ${pNum === active ? 'active' : ''}" data-thumb-page="${pNum}" title="Page ${pNum}">
+          <div class="cf-expand-thumb-canvas">${buildSheetMarkup(pageHtml, pNum)}</div>
+          <span class="cf-expand-thumb-num">${pNum}</span>
+        </button>
+      `;
+    }).join('');
+  }
+
+  function renderExpandedSinglePage() {
+    const slot = document.getElementById('cf-expand-single-slot');
+    if (!slot) return;
+    const pages = state.previewPagesHtml || [];
+    if (pages.length === 0) {
+      slot.innerHTML = '';
+      return;
+    }
+    const total = pages.length;
+    const active = Math.min(Math.max(1, state.previewActivePage), total);
+    state.previewActivePage = active;
+    slot.innerHTML = buildSheetMarkup(pages[active - 1] || '', active);
+
+    document.querySelectorAll('#cf-expand-thumbs-list .cf-expand-thumb-item').forEach((btn) => {
+      const isMatch = parseInt(btn.dataset.thumbPage, 10) === active;
+      btn.classList.toggle('active', isMatch);
+      if (isMatch && typeof btn.scrollIntoView === 'function') {
+        btn.scrollIntoView({ block: 'nearest' });
+      }
+    });
+
+    applyExpandedPreviewScale();
+  }
+
+  function applyExpandedPreviewScale() {
+    const viewport = document.getElementById('cf-expand-viewport');
+    const slot = document.getElementById('cf-expand-single-slot');
+    const sheet = slot?.querySelector('.cf-doc-sheet-page');
+    if (!viewport || !slot) return;
+
+    const spec = getPaperSpec();
+    const total = Math.max(1, state.previewPagesHtml.length || 1);
+    const active = Math.min(Math.max(1, state.previewActivePage), total);
+
+    const availW = Math.max(240, (viewport.clientWidth || 960) - 36);
+    const availH = Math.max(300, (viewport.clientHeight || 780) - 28);
+    const fitScale = Math.min(1.0, Math.max(0.28, Math.min(availW / spec.widthPx, availH / spec.heightPx)));
+    const scale = state.expandZoom === 'fit'
+      ? fitScale
+      : Math.min(1.5, Math.max(0.35, Number(state.expandZoom) || fitScale));
+
+    viewport.classList.toggle('allow-scroll', state.expandZoom !== 'fit');
+    slot.dataset.currentScale = String(scale);
+    slot.style.width = `${Math.round(spec.widthPx * scale)}px`;
+    slot.style.height = `${Math.round(spec.heightPx * scale)}px`;
+    if (sheet) {
+      sheet.style.transform = `scale(${scale})`;
+    }
+
+    const zLbl = document.getElementById('cf-exp-zoom-label');
+    if (zLbl) zLbl.textContent = state.expandZoom === 'fit' ? `${Math.round(scale * 100)}% (Fit)` : `${Math.round(scale * 100)}%`;
+    const pLbl = document.getElementById('cf-exp-page-label');
+    if (pLbl) pLbl.textContent = `${active} / ${total}`;
+
+    const prevBtn = document.getElementById('cf-exp-prev-page');
+    const nextBtn = document.getElementById('cf-exp-next-page');
+    if (prevBtn) prevBtn.disabled = active <= 1;
+    if (nextBtn) nextBtn.disabled = active >= total;
+    syncViewportPanState(viewport);
+  }
+
+  function syncViewportPanState(viewportEl) {
+    if (!viewportEl) return;
+    const canPanX = (viewportEl.scrollWidth || 0) > (viewportEl.clientWidth || 0) + 2;
+    const canPanY = (viewportEl.scrollHeight || 0) > (viewportEl.clientHeight || 0) + 2;
+    viewportEl.classList.toggle('is-pannable', canPanX || canPanY);
+  }
+
+  function bindDragPan(viewportId) {
+    const vp = document.getElementById(viewportId);
+    if (!vp) return;
+    let activeDrag = null;
+
+    vp.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 || e.pointerType === 'touch') return;
+      const canPanX = (vp.scrollWidth || 0) > (vp.clientWidth || 0) + 2;
+      const canPanY = (vp.scrollHeight || 0) > (vp.clientHeight || 0) + 2;
+      if (!canPanX && !canPanY) return;
+
+      e.preventDefault();
+      activeDrag = {
+        pointerId: e.pointerId,
+        startX: e.clientX,
+        startY: e.clientY,
+        scrollLeft: vp.scrollLeft || 0,
+        scrollTop: vp.scrollTop || 0,
+      };
+      vp.classList.add('is-panning');
+      if (typeof vp.setPointerCapture === 'function') {
+        try { vp.setPointerCapture(e.pointerId); } catch (_) {}
+      }
+    });
+
+    vp.addEventListener('pointermove', (e) => {
+      if (!activeDrag || e.pointerId !== activeDrag.pointerId) return;
+      vp.scrollLeft = activeDrag.scrollLeft - (e.clientX - activeDrag.startX);
+      vp.scrollTop = activeDrag.scrollTop - (e.clientY - activeDrag.startY);
+    });
+
+    const stopDrag = (e) => {
+      if (!activeDrag || (e && e.pointerId !== undefined && e.pointerId !== activeDrag.pointerId)) return;
+      if (typeof vp.releasePointerCapture === 'function' && activeDrag.pointerId !== undefined) {
+        try { vp.releasePointerCapture(activeDrag.pointerId); } catch (_) {}
+      }
+      activeDrag = null;
+      vp.classList.remove('is-panning');
+    };
+
+    vp.addEventListener('pointerup', stopDrag);
+    vp.addEventListener('pointercancel', stopDrag);
+    vp.addEventListener('lostpointercapture', stopDrag);
+  }
+
+  function syncActivePageFromViewportScroll(viewportEl, stackId, pageLabelId, prevBtnId, nextBtnId) {
+    const stack = document.getElementById(stackId);
+    if (!viewportEl || !stack) return;
+    const spec = getPaperSpec();
+    const scale = parseFloat(stack.dataset.currentScale || '0.72') || 0.72;
+    const frames = Array.from(stack.querySelectorAll('.cf-word-page-frame'));
+    const total = Math.max(1, frames.length || state.previewPageCount || 1);
+    const scrollY = (viewportEl.scrollTop || 0) / scale;
+
+    let current = 1;
+    for (let i = 0; i < frames.length; i += 1) {
+      const top = frames[i].offsetTop || (i * (spec.heightPx + FOLIO_PAGE_GAP_PX));
+      if (scrollY + 140 >= top) current = i + 1;
+    }
+    state.previewActivePage = Math.min(Math.max(1, current), total);
+
+    const pLbl = document.getElementById(pageLabelId);
+    if (pLbl) pLbl.textContent = `${state.previewActivePage} / ${total}`;
+    const prevBtn = document.getElementById(prevBtnId);
+    const nextBtn = document.getElementById(nextBtnId);
+    if (prevBtn) prevBtn.disabled = state.previewActivePage <= 1;
+    if (nextBtn) nextBtn.disabled = state.previewActivePage >= total;
+  }
+
+  function renderPreviewDOM() {
+    const emptyEl = document.getElementById('cf-preview-empty');
+    const scaleWrap = document.getElementById('cf-preview-scale-wrap');
+    const previewStack = document.getElementById('cf-preview-pages-stack');
+    const thumbsEl = document.getElementById('cf-expand-thumbs-list');
+    const singleSlot = document.getElementById('cf-expand-single-slot');
+
+    if (!state.previewDocumentHtml) {
+      if (emptyEl) emptyEl.classList.remove('hidden');
+      if (scaleWrap) scaleWrap.classList.add('hidden');
+      if (previewStack) previewStack.innerHTML = '';
+      if (thumbsEl) thumbsEl.innerHTML = '';
+      if (singleSlot) singleSlot.innerHTML = '';
+      state.previewPagesHtml = [];
+      state.previewPageCount = 1;
+      state.previewActivePage = 1;
+      const pageLbl = document.getElementById('cf-pv-page-label');
+      if (pageLbl) pageLbl.textContent = '1 / 1';
+      updatePreviewBadge('empty', 'No records yet');
+      return;
+    }
+
+    const pages = paginateDocumentHtml(state.previewDocumentHtml);
+    state.previewPagesHtml = pages;
+    state.previewPageCount = Math.max(1, pages.length);
+    if (state.previewActivePage > state.previewPageCount) {
+      state.previewActivePage = state.previewPageCount;
+    }
+
+    const stackMarkup = buildPagesStackHtml(pages);
+    if (emptyEl) emptyEl.classList.add('hidden');
+    if (scaleWrap) scaleWrap.classList.remove('hidden');
+    if (previewStack) previewStack.innerHTML = stackMarkup;
+    renderExpandedThumbnails();
+    renderExpandedSinglePage();
+    requestAnimationFrame(() => applyPreviewScaleAndPagination());
+  }
+
+  async function runLivePreviewFetch(force = false) {
+    const cfg = readConfigFromUI();
+    state.config = cfg;
+    const key = buildPayloadKey(cfg);
+    const hasSelections = state.selectedIds.size > 0;
+
+    if (!force && key === state.lastPreviewKey && state.previewDocumentHtml) {
+      updatePreviewBadge(hasSelections ? 'ready' : 'empty', hasSelections ? 'Synced' : 'No records yet');
+      return {
+        financialSnapshot: state.previewSnapshot,
+        documentJson: state.previewDocumentJson,
+        documentHtml: state.previewDocumentHtml,
+      };
+    }
+
+    const seq = ++state.previewSeq;
+    state.previewLoading = true;
+    updatePreviewBadge('loading', 'Updating...');
+
+    try {
+      const res = await apiPost('/reports/preview', cfg);
+      if (seq !== state.previewSeq) return null; // Discard stale response
+      if (!res || !res.success || !res.data) {
+        throw new Error(res?.message || 'Preview error');
+      }
+      state.previewSnapshot = res.data.financialSnapshot;
+      state.previewDocumentJson = res.data.documentJson;
+      state.previewDocumentHtml = res.data.documentHtml;
+      state.lastPreviewKey = key;
+      state.previewLoading = false;
+      updatePreviewBadge(state.selectedIds.size > 0 ? 'ready' : 'empty', state.selectedIds.size > 0 ? 'Live' : 'No records yet');
+      renderPreviewDOM();
+      return res.data;
+    } catch (err) {
+      if (seq !== state.previewSeq) return null;
+      state.previewLoading = false;
+      updatePreviewBadge('empty', 'Error');
+      return null;
+    }
+  }
+
+  function scheduleLivePreview(delayMs = 180) {
+    if (state.previewTimer) {
+      clearTimeout(state.previewTimer);
+      state.previewTimer = null;
+    }
+    updatePreviewBadge('loading', 'Updating...');
+    state.previewTimer = setTimeout(() => {
+      state.previewTimer = null;
+      runLivePreviewFetch();
+    }, delayMs);
+  }
+
+  function jumpPreviewToPage(targetPage, isExpanded = false) {
+    const spec = getPaperSpec();
+    const total = Math.max(1, state.previewPagesHtml.length || state.previewPageCount || 1);
+    const next = Math.min(Math.max(1, targetPage), total);
+    state.previewActivePage = next;
+
+    if (isExpanded) {
+      renderExpandedSinglePage();
+      const pvViewport = document.getElementById('cf-preview-viewport');
+      const pvStack = document.getElementById('cf-preview-pages-stack');
+      if (pvViewport && pvStack) {
+        const pvScale = parseFloat(pvStack.dataset.currentScale || '0.72') || 0.72;
+        const frameEl = pvStack.querySelector(`.cf-word-page-frame[data-page-index="${next}"]`);
+        const offset = frameEl && typeof frameEl.offsetTop === 'number' && frameEl.offsetTop > 0
+          ? frameEl.offsetTop
+          : (next - 1) * (spec.heightPx + FOLIO_PAGE_GAP_PX);
+        pvViewport.scrollTo({ top: next === 1 ? 0 : Math.round(offset * pvScale), behavior: 'smooth' });
+      }
+      applyPreviewScaleAndPagination();
+      return;
+    }
+
+    const viewport = document.getElementById('cf-preview-viewport');
+    const stack = document.getElementById('cf-preview-pages-stack');
+    if (!viewport || !stack) return;
+    const scale = parseFloat(stack.dataset.currentScale || '0.72') || 0.72;
+    const frameEl = stack.querySelector(`.cf-word-page-frame[data-page-index="${next}"]`);
+    const offset = frameEl && typeof frameEl.offsetTop === 'number' && frameEl.offsetTop > 0
+      ? frameEl.offsetTop
+      : (next - 1) * (spec.heightPx + FOLIO_PAGE_GAP_PX);
+    viewport.scrollTo({ top: next === 1 ? 0 : Math.round(offset * scale), behavior: 'smooth' });
+    applyPreviewScaleAndPagination();
+  }
+
+  function adjustZoom(currentZoom, computedScale, delta) {
+    const base = currentZoom === 'fit' ? computedScale : Number(currentZoom) || computedScale;
+    const next = Math.min(1.5, Math.max(0.4, Math.round((base + delta) * 20) / 20));
+    return next;
+  }
+
+  function openExpandedPreview() {
+    if (!state.previewDocumentHtml) {
+      showToast('Preview template is still loading.', 'warning');
+      return;
+    }
+    const modal = document.getElementById('cf-preview-expand-modal');
+    if (!modal) return;
+    modal.setAttribute('data-paper-size', normalizePaperSize(state.pageSize));
+    state.expandOpen = true;
+    state.expandZoom = 'fit';
+    document.body?.classList?.add('cf-modal-open');
+    modal.classList.add('open');
+    modal.setAttribute('aria-hidden', 'false');
+    renderExpandedThumbnails();
+    renderExpandedSinglePage();
+    requestAnimationFrame(() => applyExpandedPreviewScale());
+  }
+
+  function closeExpandedPreview() {
+    const modal = document.getElementById('cf-preview-expand-modal');
+    if (!modal) return;
+    state.expandOpen = false;
+    document.body?.classList?.remove('cf-modal-open');
+    modal.classList.remove('open');
+    modal.setAttribute('aria-hidden', 'true');
+  }
+
+  // ============================================
+  // STEP 3: STATUS, MULTI-PAGE PAGINATION & TIPTAP EDITORS
+  // ============================================
+  function syncStatusAndDirtyUI() {
     const dirtyEl = document.getElementById('cf-dirty-indicator');
     if (dirtyEl) {
       dirtyEl.textContent = state.dirty ? 'Unsaved edits' : (state.currentReportId ? 'Saved to DB' : 'Not yet saved');
@@ -644,82 +1859,395 @@
     }
   }
 
+  function extractNodePlainText(node) {
+    if (!node) return '';
+    if (node.type === 'text') return node.text || '';
+    if (Array.isArray(node.content)) return node.content.map(extractNodePlainText).join('');
+    return '';
+  }
+
+  function isEmptyParagraphNode(node) {
+    return Boolean(node && node.type === 'paragraph' && extractNodePlainText(node).trim() === '');
+  }
+
+  function isSummaryOrTotalTableRow(rowNode) {
+    if (!rowNode || !Array.isArray(rowNode.content)) return false;
+    const text = rowNode.content
+      .map((cell) => extractNodePlainText(cell))
+      .join(' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLowerCase();
+    return /^(total|total fund|net selected cash flow|cash on bank|beginning balance|ending balance)\b/.test(text);
+  }
+
+  function renderTipTapInlineToHtml(content) {
+    if (!Array.isArray(content) || content.length === 0) return '';
+    return content.map((child) => {
+      if (child.type === 'hardBreak') return '<br>';
+      if (child.type !== 'text') return '';
+      let out = escHtml(child.text || '');
+      if (Array.isArray(child.marks)) {
+        for (const mark of child.marks) {
+          if (mark.type === 'bold') out = `<strong>${out}</strong>`;
+          else if (mark.type === 'italic') out = `<em>${out}</em>`;
+          else if (mark.type === 'underline') out = `<u>${out}</u>`;
+          else if (mark.type === 'textStyle' && mark.attrs?.fontSize) {
+            out = `<span style="font-size: ${escHtml(mark.attrs.fontSize)}">${out}</span>`;
+          }
+        }
+      }
+      return out;
+    }).join('');
+  }
+
+  function renderTipTapNodeToHtml(node, forMeasure = false) {
+    if (!node) return '';
+    if (node.type === 'paragraph') {
+      const align = node.attrs?.textAlign ? ` style="text-align: ${escHtml(node.attrs.textAlign)}"` : '';
+      const inner = renderTipTapInlineToHtml(node.content);
+      return `<p${align}>${inner || (forMeasure ? '&nbsp;' : '')}</p>`;
+    }
+    if (node.type === 'heading') {
+      const lvl = Math.min(3, Math.max(1, Number(node.attrs?.level || 1)));
+      const align = node.attrs?.textAlign ? ` style="text-align: ${escHtml(node.attrs.textAlign)}"` : '';
+      const inner = renderTipTapInlineToHtml(node.content);
+      return `<h${lvl}${align}>${inner || ''}</h${lvl}>`;
+    }
+    if (node.type === 'pageBreak') {
+      return '<div data-page-break="true" class="cf-page-break"></div>';
+    }
+    if (node.type === 'table') {
+      const variant = node.attrs?.tableVariant === 'borderless' ? 'borderless' : 'bordered';
+      const cw = node.attrs?.colWidths ? String(node.attrs.colWidths) : '';
+      const cwAttr = cw ? ` data-col-widths="${escHtml(cw)}"` : '';
+      const colgroup = cw
+        ? `<colgroup>${cw.split(',').map((w) => `<col style="width: ${parseFloat(w) || 50}%">`).join('')}</colgroup>`
+        : '';
+      const rowsHtml = (node.content || []).map((row) => {
+        const cells = (row.content || []).map((cell) => {
+          const tag = cell.type === 'tableHeader' ? 'th' : 'td';
+          const attrs = [];
+          if (cell.attrs?.colspan > 1) attrs.push(`colspan="${cell.attrs.colspan}"`);
+          if (cell.attrs?.rowspan > 1) attrs.push(`rowspan="${cell.attrs.rowspan}"`);
+          const inner = (cell.content || []).map((b) => renderTipTapNodeToHtml(b, forMeasure)).join('');
+          return `<${tag}${attrs.length ? ' ' + attrs.join(' ') : ''}>${inner || '<p></p>'}</${tag}>`;
+        }).join('');
+        return `<tr>${cells}</tr>`;
+      }).join('');
+      return `<table data-table-variant="${variant}"${cwAttr} class="cf-report-table cf-table-${variant}">${colgroup}<tbody>${rowsHtml}</tbody></table>`;
+    }
+    return '';
+  }
+
+  function renderTipTapDocToHtml(docJson) {
+    const content = Array.isArray(docJson?.content) ? docJson.content : [];
+    return content.map((n) => renderTipTapNodeToHtml(n, false)).join('');
+  }
+
+  function splitDocJsonIntoPageDocs(docJson) {
+    const rawContent = Array.isArray(docJson?.content) && docJson.content.length > 0
+      ? JSON.parse(JSON.stringify(docJson.content))
+      : [{ type: 'paragraph', content: [] }];
+
+    const measurer = document.getElementById('cf-preview-measurer');
+    if (!measurer) {
+      return [{ type: 'doc', content: rawContent }];
+    }
+
+    const budgetPx = getPaperSpec().budgetPx;
+    measurer.innerHTML = rawContent.map((n) => renderTipTapNodeToHtml(n, true)).join('');
+    const children = Array.from(measurer.children || []);
+
+    const pages = [];
+    let curNodes = [];
+    let curHeight = 0;
+
+    const flushPage = () => {
+      if (curNodes.length > 0) {
+        pages.push({ type: 'doc', content: curNodes });
+        curNodes = [];
+        curHeight = 0;
+      }
+    };
+
+    for (let i = 0; i < rawContent.length; i += 1) {
+      const node = rawContent[i];
+      const el = children[i];
+
+      if (node.type === 'pageBreak') {
+        flushPage();
+        continue;
+      }
+
+      if (curNodes.length === 0 && isEmptyParagraphNode(node)) {
+        continue;
+      }
+
+      const elHeight = el ? measureBlockHeight(el) : 0;
+      if (elHeight <= 0) {
+        curNodes.push(node);
+        continue;
+      }
+
+      if (node.type === 'table') {
+        if (curHeight + elHeight <= budgetPx) {
+          curNodes.push(node);
+          curHeight += elHeight;
+          continue;
+        }
+
+        const variant = node.attrs?.tableVariant === 'borderless' ? 'borderless' : 'bordered';
+        const keepTogether = variant === 'borderless' || elHeight <= budgetPx * 0.42;
+        if (keepTogether) {
+          if (curNodes.length > 0) flushPage();
+          curNodes.push(node);
+          curHeight += elHeight;
+          continue;
+        }
+
+        const rowNodes = Array.isArray(node.content) ? node.content : [];
+        const domRows = Array.from(el.querySelectorAll('tbody > tr'));
+        if (rowNodes.length === 0 || domRows.length === 0) {
+          if (curNodes.length > 0) flushPage();
+          curNodes.push(node);
+          curHeight += elHeight;
+          continue;
+        }
+
+        let curRows = [];
+        for (let rIdx = 0; rIdx < rowNodes.length; rIdx += 1) {
+          const rh = domRows[rIdx] ? (measureBlockHeight(domRows[rIdx]) || 26) : 26;
+          if (curHeight + rh > budgetPx && (curRows.length > 0 || curNodes.length > 0)) {
+            if (curRows.length > 0) {
+              curNodes.push({ type: 'table', attrs: { ...(node.attrs || {}) }, content: curRows });
+              curRows = [];
+            }
+            flushPage();
+          }
+          curRows.push(rowNodes[rIdx]);
+          curHeight += rh;
+        }
+        if (curRows.length > 0) {
+          curNodes.push({ type: 'table', attrs: { ...(node.attrs || {}) }, content: curRows });
+          curHeight += 8;
+        }
+        continue;
+      }
+
+      if (curNodes.length > 0 && curHeight + elHeight > budgetPx) {
+        flushPage();
+        if (isEmptyParagraphNode(node)) continue;
+      }
+
+      curNodes.push(node);
+      curHeight += elHeight;
+    }
+
+    flushPage();
+    measurer.innerHTML = '';
+
+    if (pages.length === 0) {
+      return [{ type: 'doc', content: [{ type: 'paragraph', content: [] }] }];
+    }
+    return pages;
+  }
+
+  function mergeEditorPageDocs() {
+    if (!Array.isArray(state.pageEditors) || state.pageEditors.length === 0) {
+      return state.documentJson || { type: 'doc', content: [{ type: 'paragraph', content: [] }] };
+    }
+
+    const mergedContent = [];
+    for (let i = 0; i < state.pageEditors.length; i += 1) {
+      const ed = state.pageEditors[i];
+      if (!ed) continue;
+      const pageJson = ed.getJSON();
+      const nodes = Array.isArray(pageJson?.content) ? JSON.parse(JSON.stringify(pageJson.content)) : [];
+      if (nodes.length === 0) continue;
+
+      const prevLast = mergedContent[mergedContent.length - 1];
+      const nextFirst = nodes[0];
+      if (
+        prevLast?.type === 'table' &&
+        nextFirst?.type === 'table' &&
+        prevLast.attrs?.tableVariant !== 'borderless' &&
+        nextFirst.attrs?.tableVariant !== 'borderless' &&
+        (prevLast.attrs?.colWidths || '') === (nextFirst.attrs?.colWidths || '') &&
+        Array.isArray(prevLast.content) &&
+        prevLast.content.length > 0 &&
+        Array.isArray(nextFirst.content) &&
+        nextFirst.content.length > 0 &&
+        !isSummaryOrTotalTableRow(prevLast.content[prevLast.content.length - 1])
+      ) {
+        prevLast.content = prevLast.content.concat(nextFirst.content);
+        nodes.shift();
+      }
+
+      for (const node of nodes) {
+        mergedContent.push(node);
+      }
+    }
+
+    return {
+      type: 'doc',
+      content: mergedContent.length > 0 ? mergedContent : [{ type: 'paragraph', content: [] }],
+    };
+  }
+
+  function destroyPageEditors() {
+    if (state.reflowTimer) {
+      clearTimeout(state.reflowTimer);
+      state.reflowTimer = null;
+    }
+    (state.pageEditors || []).forEach((ed) => {
+      try { ed?.destroy?.(); } catch (_) {}
+    });
+    state.pageEditors = [];
+    state.pageDocs = [];
+    state.editor = null;
+  }
+
+  function setActivePageEditor(idx) {
+    const total = Math.max(1, state.pageEditors.length || 1);
+    const clamped = Math.min(Math.max(0, Number(idx) || 0), total - 1);
+    state.activePageEditorIdx = clamped;
+    state.editor = state.pageEditors[clamped] || null;
+    state.activePage = clamped + 1;
+
+    document.querySelectorAll('#cf-editor-pages-stack .cf-doc-sheet-page').forEach((sheet) => {
+      sheet.classList.toggle('editor-focused', Number(sheet.dataset.pageIndex) === state.activePage);
+    });
+
+    syncEditorToolbarUI();
+    updatePageMetrics();
+  }
+
   function updatePageMetrics() {
-    const mount = document.getElementById('cf-tiptap-mount');
-    const pm = mount?.querySelector('.ProseMirror');
     const labelEl = document.getElementById('cf-page-count-label');
     const pillsEl = document.getElementById('cf-page-pills');
-    if (!pm || !labelEl || !pillsEl) return;
+    const stackEl = document.getElementById('cf-editor-pages-stack');
+    if (!labelEl || !pillsEl) return;
 
-    const breaks = Array.from(pm.querySelectorAll('.cf-page-break'));
-    const pmTop = pm.getBoundingClientRect().top;
-    const offsets = [0];
+    const total = Math.max(1, state.pageEditors.length || state.pageCount || 1);
+    const spec = getPaperSpec();
+    state.pageCount = total;
+    if (state.activePage > total) state.activePage = total;
 
-    let cursorY = 0;
-    const bodyHeight = pm.scrollHeight || 800;
-    const breakYs = breaks.map((el) => Math.max(0, el.getBoundingClientRect().top - pmTop));
+    const frames = stackEl ? Array.from(stackEl.querySelectorAll('.cf-word-page-frame')) : [];
+    state.pageOffsets = frames.length > 0
+      ? frames.map((f, idx) => f.offsetTop || idx * (spec.heightPx + FOLIO_PAGE_GAP_PX))
+      : Array.from({ length: total }, (_, idx) => idx * (spec.heightPx + FOLIO_PAGE_GAP_PX));
 
-    for (const bY of breakYs) {
-      while (cursorY + PAGE_BODY_BUDGET_PX < bY) {
-        cursorY += PAGE_BODY_BUDGET_PX;
-        offsets.push(cursorY);
-      }
-      if (bY > offsets[offsets.length - 1] + 40) {
-        offsets.push(bY);
-      }
-      cursorY = bY;
-    }
-    while (cursorY + PAGE_BODY_BUDGET_PX < bodyHeight - 40) {
-      cursorY += PAGE_BODY_BUDGET_PX;
-      offsets.push(cursorY);
-    }
-
-    state.pageOffsets = offsets;
-    state.pageCount = Math.max(1, offsets.length);
-    if (state.activePage > state.pageCount) state.activePage = state.pageCount;
-
-    labelEl.textContent = `Page ${state.activePage} of ${state.pageCount} (8.5" × 13" Folio Template)`;
-    pillsEl.innerHTML = offsets.map((_, idx) => {
+    labelEl.textContent = `Page ${state.activePage} of ${total} (${spec.label})`;
+    pillsEl.innerHTML = Array.from({ length: total }, (_, idx) => {
       const pNum = idx + 1;
       return `<button type="button" class="cf-page-pill ${pNum === state.activePage ? 'active' : ''}" data-jump-page="${pNum}">${pNum}</button>`;
     }).join('');
   }
 
-  function mountTiptapEditor(docJson) {
-    const mount = document.getElementById('cf-tiptap-mount');
-    if (!mount) return;
-
-    if (state.editor) {
-      state.editor.destroy();
-      state.editor = null;
+  function anyEditorPageOverflows() {
+    const spec = getPaperSpec();
+    const maxMountH = spec.heightPx - spec.headerPx - spec.footerPx;
+    const mounts = document.querySelectorAll('#cf-editor-pages-stack .cf-editor-mount');
+    for (const m of mounts) {
+      if ((m.scrollHeight || 0) > maxMountH + 14) return true;
     }
-    mount.innerHTML = '';
+    return false;
+  }
+
+  function reflowEditorPages() {
+    if (!Array.isArray(state.pageEditors) || state.pageEditors.length === 0) return;
+    const prevIdx = state.activePageEditorIdx || 0;
+    const merged = mergeEditorPageDocs();
+    state.documentJson = merged;
+    state.documentHtml = renderTipTapDocToHtml(merged);
+    mountTiptapEditor(merged, { preservePageIdx: prevIdx });
+  }
+
+  function buildEditorPageFrameMarkup(pageIndex) {
+    return `
+      <div class="cf-word-page-frame" data-page-index="${pageIndex}">
+        <div class="cf-doc-sheet cf-doc-sheet-page" data-page-index="${pageIndex}">
+          ${buildTemplateHeaderChrome()}
+          <div class="cf-editor-mount" data-editor-page="${pageIndex}"></div>
+          ${buildTemplateFooterChrome()}
+        </div>
+      </div>
+    `;
+  }
+
+  function mountTiptapEditor(docJson, { preservePageIdx = 0 } = {}) {
+    const stack = document.getElementById('cf-editor-pages-stack');
+    if (!stack) return;
+
+    destroyPageEditors();
+    stack.innerHTML = '';
 
     if (!window.PondoSyncTiptap || typeof window.PondoSyncTiptap.createReportEditor !== 'function') {
       showToast('Document editor bundle failed to load.', 'error');
       return;
     }
 
-    state.editor = window.PondoSyncTiptap.createReportEditor({
-      element: mount,
-      content: docJson,
-      onUpdate: () => {
-        if (!state.editor) return;
-        state.documentJson = state.editor.getJSON();
-        state.documentHtml = state.editor.getHTML();
-        state.dirty = true;
-        syncStatusAndDirtyUI();
-        syncEditorToolbarUI();
-        requestAnimationFrame(updatePageMetrics);
-      },
-      onSelectionUpdate: () => {
-        syncEditorToolbarUI();
-      },
+    syncPaperSizeUI(false);
+    const pageDocs = splitDocJsonIntoPageDocs(docJson);
+    state.pageDocs = pageDocs;
+    stack.innerHTML = pageDocs.map((_, idx) => buildEditorPageFrameMarkup(idx + 1)).join('');
+
+    pageDocs.forEach((pDoc, idx) => {
+      const mountEl = stack.querySelector(`.cf-editor-mount[data-editor-page="${idx + 1}"]`);
+      if (!mountEl) return;
+
+      const ed = window.PondoSyncTiptap.createReportEditor({
+        element: mountEl,
+        content: pDoc,
+        onUpdate: () => {
+          state.dirty = true;
+          state.manualEditsMade = true;
+          syncStatusAndDirtyUI();
+          if (state.activePageEditorIdx === idx) {
+            syncEditorToolbarUI();
+          }
+        },
+        onSelectionUpdate: () => {
+          if (state.activePageEditorIdx !== idx) {
+            setActivePageEditor(idx);
+          } else {
+            syncEditorToolbarUI();
+          }
+        },
+      });
+
+      mountEl.addEventListener('focusin', () => {
+        if (state.reflowTimer) {
+          clearTimeout(state.reflowTimer);
+          state.reflowTimer = null;
+        }
+        if (state.activePageEditorIdx !== idx) {
+          setActivePageEditor(idx);
+        }
+      });
+
+      mountEl.addEventListener('focusout', () => {
+        if (state.reflowTimer) clearTimeout(state.reflowTimer);
+        state.reflowTimer = setTimeout(() => {
+          state.reflowTimer = null;
+          const curStack = document.getElementById('cf-editor-pages-stack');
+          if (!curStack || state.stage !== 'edit') return;
+          if (curStack.contains(document.activeElement)) return;
+          if (anyEditorPageOverflows()) {
+            reflowEditorPages();
+          }
+        }, 160);
+      });
+
+      state.pageEditors.push(ed);
     });
 
-    state.documentJson = state.editor.getJSON();
-    state.documentHtml = state.editor.getHTML();
-    syncEditorToolbarUI();
+    const initialIdx = Math.min(Math.max(0, preservePageIdx), Math.max(0, state.pageEditors.length - 1));
+    setActivePageEditor(initialIdx);
+    state.documentJson = mergeEditorPageDocs();
+    state.documentHtml = renderTipTapDocToHtml(state.documentJson);
     syncStatusAndDirtyUI();
     setTimeout(updatePageMetrics, 50);
   }
@@ -768,6 +2296,9 @@
     }
   }
 
+  // ============================================
+  // API LOADING, GENERATING, SAVING & EXPORT
+  // ============================================
   async function loadMetadataAndHistory() {
     try {
       const [metaRes, listRes] = await Promise.all([
@@ -784,6 +2315,9 @@
         }
         populatePickerGroupFilter();
         renderTransactionPickerRows();
+        if (!state.previewDocumentHtml) {
+          runLivePreviewFetch(true);
+        }
       }
 
       if (listRes && listRes.success) {
@@ -802,8 +2336,8 @@
 
     const list = state.reportsList || [];
     if (list.length === 0) {
-      tbody.innerHTML = '<tr><td colspan="6" style="text-align: center; color: var(--text-muted); padding: 24px;">No saved reports yet. Choose records above and click "Generate Statement".</td></tr>';
-      if (cards) cards.innerHTML = '<div class="empty-state-small">No saved reports yet.</div>';
+      tbody.innerHTML = '<tr><td colspan="5" class="cf-history-empty">No saved reports yet</td></tr>';
+      if (cards) cards.innerHTML = '<div class="cf-history-empty">No saved reports yet</div>';
       return;
     }
 
@@ -815,21 +2349,24 @@
     };
 
     tbody.innerHTML = list.map((r) => {
-      const cls = r.status === 'final' ? 'final' : 'draft';
+      const fileLabel = r.file_name || r.title;
+      const showSubTitle = r.file_name && r.title && r.file_name !== r.title;
+      const dateLabel = r.report_date && typeof formatDate === 'function'
+        ? formatDate(r.report_date)
+        : escHtml(r.report_date || '—');
       return `
         <tr>
-          <td><strong>${escHtml(r.title)}</strong></td>
-          <td>${escHtml(r.report_date || '—')}</td>
-          <td>${escHtml(recLabel(r))}</td>
-          <td>${formatDisplayDateTime(r.updated_at)}</td>
-          <td><span class="cf-status-badge ${cls}">${escHtml(r.status)}</span></td>
           <td>
-            <div class="cf-history-actions">
-              <button type="button" class="btn btn-secondary btn-sm" onclick="openSavedCashFlowReport(${r.id})">Open</button>
-              <button type="button" class="btn btn-secondary btn-sm" onclick="downloadSavedCashFlowReport(${r.id}, 'docx')">DOCX</button>
-              <button type="button" class="btn btn-secondary btn-sm" onclick="downloadSavedCashFlowReport(${r.id}, 'pdf')">PDF</button>
-              <button type="button" class="btn btn-danger btn-sm" onclick="deleteSavedCashFlowReport(${r.id})">Delete</button>
-            </div>
+            <span class="cf-history-name">${escHtml(fileLabel)}</span>
+            ${showSubTitle ? `<span class="cf-history-sub">${escHtml(r.title)}</span>` : ''}
+          </td>
+          <td class="cf-history-muted">${dateLabel}</td>
+          <td class="cf-history-muted">${escHtml(recLabel(r))}</td>
+          <td class="cf-history-muted">${formatDisplayDateTime(r.updated_at)}</td>
+          <td style="text-align: right;">
+            <button type="button" class="cf-pv-btn cf-row-actions-trigger" data-report-id="${r.id}" aria-haspopup="menu" aria-expanded="false" aria-label="Actions for ${escHtml(fileLabel)}" title="Actions">
+              <i data-lucide="more-horizontal"></i>
+            </button>
           </td>
         </tr>
       `;
@@ -837,97 +2374,202 @@
 
     if (cards) {
       cards.innerHTML = list.map((r) => {
-        const cls = r.status === 'final' ? 'final' : 'draft';
+        const fileLabel = r.file_name || r.title;
+        const showSubTitle = r.file_name && r.title && r.file_name !== r.title;
+        const dateLabel = r.report_date && typeof formatDate === 'function'
+          ? formatDate(r.report_date)
+          : escHtml(r.report_date || '—');
         return `
           <div class="cf-history-card-item">
             <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px;">
-              <strong>${escHtml(r.title)}</strong>
-              <span class="cf-status-badge ${cls}">${escHtml(r.status)}</span>
+              <div>
+                <span class="cf-history-name">${escHtml(fileLabel)}</span>
+                ${showSubTitle ? `<span class="cf-history-sub">${escHtml(r.title)}</span>` : ''}
+              </div>
+              <button type="button" class="cf-pv-btn cf-row-actions-trigger" data-report-id="${r.id}" aria-haspopup="menu" aria-expanded="false" aria-label="Actions for ${escHtml(fileLabel)}" title="Actions">
+                <i data-lucide="more-horizontal"></i>
+              </button>
             </div>
-            <div style="font-size:0.76rem; color:var(--text-secondary);">Date: ${escHtml(r.report_date || '—')} • ${escHtml(recLabel(r))}</div>
-            <div style="font-size:0.74rem; color:var(--text-muted);">Updated ${formatDisplayDateTime(r.updated_at)}</div>
-            <div class="cf-history-actions" style="margin-top:4px;">
-              <button type="button" class="btn btn-secondary btn-sm" onclick="openSavedCashFlowReport(${r.id})">Open &amp; Edit</button>
-              <button type="button" class="btn btn-secondary btn-sm" onclick="downloadSavedCashFlowReport(${r.id}, 'docx')">DOCX</button>
-              <button type="button" class="btn btn-secondary btn-sm" onclick="downloadSavedCashFlowReport(${r.id}, 'pdf')">PDF</button>
-              <button type="button" class="btn btn-danger btn-sm" onclick="deleteSavedCashFlowReport(${r.id})">Delete</button>
-            </div>
+            <div class="cf-history-meta">${dateLabel} · ${escHtml(recLabel(r))} · Saved ${formatDisplayDateTime(r.updated_at)}</div>
           </div>
         `;
       }).join('');
     }
+
+    if (typeof lucide !== 'undefined') lucide.createIcons();
   }
 
-  async function handleGeneratePreview() {
-    if (state.selectedIds.size === 0) {
-      showToast('Please select at least one transaction from the list first.', 'warning');
-      document.querySelector('.cf-picker-table-wrap')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  function getActiveReportTitle() {
+    return document.getElementById('cf-cfg-title')?.value?.trim() || state.config?.title || DEFAULT_TITLE;
+  }
+
+  function setFileNameFlag(message = '') {
+    const inputEl = document.getElementById('cf-editor-filename-input');
+    const flagEl = document.getElementById('cf-filename-flag');
+    const msg = String(message || '').trim();
+    if (inputEl) inputEl.classList.toggle('cf-input-error', Boolean(msg));
+    if (flagEl) {
+      flagEl.textContent = msg;
+      flagEl.classList.toggle('hidden', !msg);
+    }
+  }
+
+  function validateEditorFileName({ focusOnError = false, allowBlank = false } = {}) {
+    const fileInput = document.getElementById('cf-editor-filename-input');
+    const rawFile = (fileInput?.value || '').trim();
+    const rawTitle = getActiveReportTitle();
+
+    if (!rawFile) {
+      if (allowBlank) {
+        setFileNameFlag('');
+        return { valid: true, fileName: '', title: rawTitle, message: '' };
+      }
+      const msg = 'Please enter a unique Report File Name before saving.';
+      setFileNameFlag(msg);
+      if (focusOnError) fileInput?.focus();
+      return { valid: false, fileName: '', title: rawTitle, message: msg };
+    }
+
+    if (rawFile.toLowerCase() === rawTitle.toLowerCase()) {
+      const msg = 'Report File Name cannot be the same as the Report Title.';
+      setFileNameFlag(msg);
+      if (focusOnError) fileInput?.focus();
+      return { valid: false, fileName: rawFile, title: rawTitle, message: msg };
+    }
+
+    const dup = (state.reportsList || []).find((r) => {
+      if (state.currentReportId && Number(r.id) === Number(state.currentReportId)) return false;
+      const existing = String(r.file_name || r.title || '').trim().toLowerCase();
+      return Boolean(existing) && existing === rawFile.toLowerCase();
+    });
+    if (dup) {
+      const msg = `File name "${rawFile}" already exists. Choose a unique file name.`;
+      setFileNameFlag(msg);
+      if (focusOnError) fileInput?.focus();
+      return { valid: false, fileName: rawFile, title: rawTitle, message: msg };
+    }
+
+    setFileNameFlag('');
+    return { valid: true, fileName: rawFile, title: rawTitle, message: '' };
+  }
+
+  async function handleEnterEditStage() {
+    if (state.selectedIds.size === 0 && !state.documentJson) {
+      showToast('Please select at least one transaction in Step 1 first.', 'warning');
+      setStage('step1');
+      setMobilePane('config');
+      return;
+    }
+
+    if (state.selectedIds.size === 0 && state.documentJson) {
+      setStage('edit');
       return;
     }
 
     const cfg = readConfigFromUI();
-    const btn = document.getElementById('cf-btn-generate');
-    const orig = btn?.innerHTML;
-    if (btn) {
-      btn.disabled = true;
-      btn.textContent = 'Generating...';
+    const key = buildPayloadKey(cfg);
+
+    if (state.editor && state.documentJson && key === state.lastGeneratedKey) {
+      setStage('edit');
+      return;
     }
 
+    if (state.manualEditsMade && state.dirty && state.documentJson && typeof showConfirm === 'function') {
+      const ok = await showConfirm(
+        'Update Statement Document?',
+        'Your selections or report details changed. Replace your unsaved Step 3 edits with the updated statement?'
+      );
+      if (!ok) {
+        setStage('edit');
+        return;
+      }
+    }
+
+    const tab3 = document.getElementById('cf-tab-edit');
+    if (tab3) tab3.disabled = true;
+
     try {
-      const res = await apiPost('/reports/preview', cfg);
-      if (!res || !res.success) throw new Error(res?.message || 'Preview generation failed.');
+      let data = null;
+      if (key === state.lastPreviewKey && state.previewDocumentJson) {
+        data = {
+          financialSnapshot: state.previewSnapshot,
+          documentJson: state.previewDocumentJson,
+          documentHtml: state.previewDocumentHtml,
+        };
+      } else {
+        const res = await apiPost('/reports/preview', cfg);
+        if (!res || !res.success || !res.data) throw new Error(res?.message || 'Preview generation failed.');
+        data = res.data;
+        state.previewSnapshot = data.financialSnapshot;
+        state.previewDocumentJson = data.documentJson;
+        state.previewDocumentHtml = data.documentHtml;
+        state.lastPreviewKey = key;
+        renderPreviewDOM();
+      }
 
       state.config = cfg;
-      state.currentReportId = null;
-      state.status = 'draft';
+      state.pageSize = normalizePaperSize(cfg.pageSize);
+      state.status = 'final';
       state.dirty = true;
+      state.manualEditsMade = false;
       state.lastSavedAt = null;
-      state.financialSnapshot = res.data.financialSnapshot;
-      state.documentJson = res.data.documentJson;
-      state.documentHtml = res.data.documentHtml;
+      state.lastGeneratedKey = key;
+      state.financialSnapshot = data.financialSnapshot;
+      state.documentJson = JSON.parse(JSON.stringify(data.documentJson));
+      state.documentHtml = data.documentHtml;
 
-      const titleInput = document.getElementById('cf-editor-title-input');
-      if (titleInput) titleInput.value = cfg.title;
+      const fileInput = document.getElementById('cf-editor-filename-input');
+      if (fileInput && !state.currentReportId) {
+        fileInput.value = state.fileName || '';
+      }
+      setFileNameFlag('');
 
       setStage('edit');
       mountTiptapEditor(state.documentJson);
-      showToast('Statement generated. Click directly inside the document to edit.');
     } catch (err) {
-      showToast(err.message || 'Failed to generate report', 'error');
+      showToast(err.message || 'Failed to prepare editable statement', 'error');
     } finally {
-      if (btn && orig) {
-        btn.disabled = false;
-        btn.innerHTML = orig;
-        if (typeof lucide !== 'undefined') lucide.createIcons();
-      }
+      syncStepperStates();
     }
   }
 
-  async function saveReport(nextStatus = 'draft') {
+  async function saveReport() {
     if (!state.editor || !state.documentJson) {
       showToast('No generated document to save.', 'warning');
       return null;
     }
 
-    const title = document.getElementById('cf-editor-title-input')?.value?.trim()
-      || state.config?.title
-      || DEFAULT_TITLE;
-    const cfg = { ...(state.config || readConfigFromUI()), title };
+    const check = validateEditorFileName({ focusOnError: true, allowBlank: false });
+    if (!check.valid) {
+      showToast(check.message, 'error');
+      return null;
+    }
+
+    const mergedJson = mergeEditorPageDocs();
+    const mergedHtml = renderTipTapDocToHtml(mergedJson);
+    const cfg = {
+      ...(state.config || readConfigFromUI()),
+      title: check.title || DEFAULT_TITLE,
+      pageSize: normalizePaperSize(state.pageSize),
+    };
     state.config = cfg;
-    state.documentJson = state.editor.getJSON();
-    state.documentHtml = state.editor.getHTML();
+    state.fileName = check.fileName;
+    state.documentJson = mergedJson;
+    state.documentHtml = mergedHtml;
 
     const payload = {
       title: cfg.title,
+      fileName: check.fileName,
       reportDate: cfg.reportDate || todayIso(),
       selectedTransactionIds: Array.from(state.selectedIds),
       eventFilter: cfg.customGroupHeading || null,
+      pageSize: cfg.pageSize,
       sections: cfg.sections || {},
       signatories: cfg.signatories || {},
-      financialSnapshot: state.financialSnapshot || {},
+      financialSnapshot: { ...(state.financialSnapshot || {}), pageSize: cfg.pageSize },
       documentJson: state.documentJson,
       documentHtml: state.documentHtml,
-      status: nextStatus,
+      status: 'final',
     };
 
     try {
@@ -938,15 +2580,22 @@
       if (!res || !res.success || !res.data) throw new Error(res?.message || 'Save failed.');
 
       state.currentReportId = res.data.id;
-      state.status = res.data.status;
+      state.fileName = res.data.file_name || check.fileName;
+      state.status = 'final';
       state.dirty = false;
       state.lastSavedAt = res.data.updated_at;
+      setFileNameFlag('');
       syncStatusAndDirtyUI();
-      showToast(nextStatus === 'final' ? 'Final report saved.' : 'Draft saved.');
+      showToast(`Saved "${state.fileName}".`);
       await loadMetadataAndHistory();
       return res.data;
     } catch (err) {
-      showToast(err.message || 'Failed to save report', 'error');
+      const msg = err.message || 'Failed to save report';
+      if (/file\s*name|already exists|same as|unique/i.test(msg)) {
+        setFileNameFlag(msg);
+        document.getElementById('cf-editor-filename-input')?.focus();
+      }
+      showToast(msg, 'error');
       return null;
     }
   }
@@ -967,12 +2616,14 @@
       showToast('Open or generate a report first.', 'warning');
       return;
     }
-    const title = document.getElementById('cf-editor-title-input')?.value?.trim() || state.config?.title || DEFAULT_TITLE;
-    const documentJson = state.editor.getJSON();
+    const title = getActiveReportTitle();
+    const fileName = document.getElementById('cf-editor-filename-input')?.value?.trim() || state.fileName || title;
+    const pageSize = normalizePaperSize(state.pageSize);
+    const documentJson = mergeEditorPageDocs();
     try {
       const result = await apiDownloadBlob(`/reports/export/${format}`, {
         method: 'POST',
-        body: JSON.stringify({ title, documentJson }),
+        body: JSON.stringify({ title, fileName, pageSize, documentJson }),
       });
       if (!result) return;
       triggerBrowserBlobDownload(result.blob, result.filename || `Cash_Flow_Statement.${format}`);
@@ -983,16 +2634,27 @@
   }
 
   window.openSavedCashFlowReport = async function (id) {
+    if (state.dirty && state.manualEditsMade && typeof showConfirm === 'function') {
+      const ok = await showConfirm(
+        'Open Saved Report?',
+        'Opening this saved report will replace your current unsaved edits in the editor.'
+      );
+      if (!ok) return;
+    }
+
     try {
       const res = await apiGet(`/reports/${id}`);
       if (!res || !res.success || !res.data) throw new Error('Report not found.');
       const r = res.data;
 
       state.currentReportId = r.id;
-      state.status = r.status || 'draft';
+      state.fileName = r.file_name || '';
+      state.status = 'final';
       state.dirty = false;
+      state.manualEditsMade = false;
       state.lastSavedAt = r.updated_at;
       state.financialSnapshot = r.financial_snapshot || {};
+      const loadedPageSize = normalizePaperSize(r.page_size || r.financial_snapshot?.pageSize || 'folio');
 
       const restoredIds = Array.isArray(r.selected_transaction_ids) && r.selected_transaction_ids.length > 0
         ? r.selected_transaction_ids
@@ -1003,8 +2665,15 @@
         title: r.title,
         reportDate: r.report_date,
         customGroupHeading: r.event_filter || r.financial_snapshot?.customGroupHeading || '',
+        pageSize: loadedPageSize,
         sections: r.selected_sections || {},
         signatories: r.signatories || {},
+        beginningReconciliation: {
+          manualMode: true,
+          beginningBalance: r.financial_snapshot?.beginningBalance ?? '',
+          cashOnHand: r.financial_snapshot?.openingCashOnHand ?? '',
+          cashOnBank: r.financial_snapshot?.openingCashOnBank ?? '',
+        },
         cashReconciliation: {
           endingCashOnHand: r.financial_snapshot?.endingCashOnHand ?? '',
           endingCashOnBank: r.financial_snapshot?.endingCashOnBank ?? '',
@@ -1013,15 +2682,22 @@
 
       applyConfigToUI(state.config);
       renderTransactionPickerRows();
-      const titleInput = document.getElementById('cf-editor-title-input');
-      if (titleInput) titleInput.value = r.title;
+      const fileInput = document.getElementById('cf-editor-filename-input');
+      if (fileInput) fileInput.value = state.fileName;
+      setFileNameFlag('');
 
       state.documentJson = r.document_json;
       state.documentHtml = r.document_html;
+      state.previewDocumentJson = r.document_json;
+      state.previewDocumentHtml = r.document_html;
+      state.previewSnapshot = r.financial_snapshot || {};
+      state.lastPreviewKey = buildPayloadKey({ ...state.config, selectedTransactionIds: Array.from(state.selectedIds) });
+      state.lastGeneratedKey = state.lastPreviewKey;
+      renderPreviewDOM();
 
       setStage('edit');
       mountTiptapEditor(state.documentJson);
-      showToast(`Loaded "${r.title}".`);
+      showToast(`Loaded "${state.fileName || r.title}".`);
     } catch (err) {
       showToast(err.message || 'Failed to open saved report', 'error');
     }
@@ -1060,33 +2736,210 @@
     }
   };
 
+  // ============================================
+  // EVENT BINDINGS
+  // ============================================
   function bindEvents() {
-    // Stage switcher tabs
+    // 3-step stepper tabs drive stage navigation directly
     document.querySelectorAll('.cf-stage-tab').forEach((tab) => {
-      tab.addEventListener('click', () => setStage(tab.dataset.stage));
+      tab.addEventListener('click', () => {
+        const nextStage = tab.dataset.stage;
+        if (nextStage === 'edit') {
+          handleEnterEditStage();
+        } else {
+          setStage(nextStage);
+        }
+      });
     });
 
-    // Picker search & filters
+    // Mobile Configuration / Preview switcher
+    document.querySelectorAll('.cf-mobile-pane-btn').forEach((btn) => {
+      btn.addEventListener('click', () => setMobilePane(btn.dataset.pane));
+    });
+
+    // Step 1: Transaction search & filters
     document.getElementById('cf-tx-search')?.addEventListener('input', (e) => {
       state.pickerFilter.search = e.target.value || '';
       renderTransactionPickerRows();
     });
 
-    document.getElementById('cf-tx-type-filter')?.addEventListener('click', (e) => {
-      const btn = e.target.closest('.cf-type-pill[data-type]');
+    const groupTrigger = document.getElementById('cf-tx-group-trigger');
+    const groupMenu = document.getElementById('cf-tx-group-menu');
+    const typeTrigger = document.getElementById('cf-tx-type-trigger');
+    const typeMenu = document.getElementById('cf-tx-type-menu');
+
+    const exportTrigger = document.getElementById('cf-btn-export-trigger');
+    const exportMenu = document.getElementById('cf-export-menu');
+    const historyMenu = document.getElementById('cf-history-action-menu');
+
+    const closeHistoryMenu = () => {
+      if (historyMenu) historyMenu.classList.add('hidden');
+      document.querySelectorAll('.cf-row-actions-trigger[aria-expanded="true"]').forEach((b) => {
+        b.setAttribute('aria-expanded', 'false');
+      });
+      state.activeHistoryMenuReportId = null;
+    };
+
+    const closeAllMenus = () => {
+      syncGroupFilterPopupUI(true);
+      syncTypeFilterPopupUI(true);
+      syncPaperSizeUI(true);
+      if (exportMenu) exportMenu.classList.add('hidden');
+      if (exportTrigger) exportTrigger.setAttribute('aria-expanded', 'false');
+      closeHistoryMenu();
+    };
+
+    groupTrigger?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const wasHidden = groupMenu ? groupMenu.classList.contains('hidden') : true;
+      closeAllMenus();
+      if (groupMenu && wasHidden) {
+        groupMenu.classList.remove('hidden');
+        groupTrigger.setAttribute('aria-expanded', 'true');
+      }
+    });
+
+    groupMenu?.addEventListener('click', (e) => {
+      const btn = e.target.closest('.cf-filter-option[data-group]');
       if (!btn) return;
-      document.querySelectorAll('#cf-tx-type-filter .cf-type-pill').forEach((b) => b.classList.remove('active'));
-      btn.classList.add('active');
-      state.pickerFilter.type = btn.dataset.type;
+      state.pickerFilter.group = btn.dataset.group || '';
+      syncGroupFilterPopupUI(true);
       renderTransactionPickerRows();
     });
 
-    document.getElementById('cf-tx-group-filter')?.addEventListener('change', (e) => {
-      state.pickerFilter.group = e.target.value || '';
+    typeTrigger?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const wasHidden = typeMenu ? typeMenu.classList.contains('hidden') : true;
+      closeAllMenus();
+      if (typeMenu && wasHidden) {
+        typeMenu.classList.remove('hidden');
+        typeTrigger.setAttribute('aria-expanded', 'true');
+      }
+    });
+
+    typeMenu?.addEventListener('click', (e) => {
+      const btn = e.target.closest('.cf-filter-option[data-type]');
+      if (!btn) return;
+      state.pickerFilter.type = btn.dataset.type || 'all';
+      state.userTypeFilterLocked = true;
+      syncTypeFilterPopupUI(true);
       renderTransactionPickerRows();
     });
 
-    // Picker master checkbox
+    exportTrigger?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const wasHidden = exportMenu ? exportMenu.classList.contains('hidden') : true;
+      closeAllMenus();
+      if (exportMenu && wasHidden) {
+        exportMenu.classList.remove('hidden');
+        exportTrigger.setAttribute('aria-expanded', 'true');
+      }
+    });
+
+    exportMenu?.addEventListener('click', (e) => {
+      const btn = e.target.closest('.cf-filter-option[data-export-action]');
+      if (!btn) return;
+      const action = btn.dataset.exportAction;
+      closeAllMenus();
+      if (action === 'docx') exportCurrentDocument('docx');
+      else if (action === 'pdf') exportCurrentDocument('pdf');
+      else if (action === 'print' && state.editor) {
+        if (anyEditorPageOverflows()) reflowEditorPages();
+        window.print();
+      }
+    });
+
+    document.getElementById('cf-history-section')?.addEventListener('click', (e) => {
+      const trigger = e.target.closest('.cf-row-actions-trigger[data-report-id]');
+      if (!trigger || !historyMenu) return;
+      e.stopPropagation();
+      const reportId = parseInt(trigger.dataset.reportId, 10);
+      const isSameOpen = !historyMenu.classList.contains('hidden') && state.activeHistoryMenuReportId === reportId;
+      closeAllMenus();
+      if (isSameOpen || !Number.isInteger(reportId)) return;
+
+      state.activeHistoryMenuReportId = reportId;
+      trigger.setAttribute('aria-expanded', 'true');
+      historyMenu.classList.remove('hidden');
+
+      const rect = typeof trigger.getBoundingClientRect === 'function'
+        ? trigger.getBoundingClientRect()
+        : { right: 260, bottom: 200, top: 168 };
+      const menuW = 168;
+      const menuH = 164;
+      const vw = typeof window !== 'undefined' ? (window.innerWidth || 1280) : 1280;
+      const vh = typeof window !== 'undefined' ? (window.innerHeight || 800) : 800;
+      const left = Math.max(10, Math.min((rect.right || 260) - menuW, vw - menuW - 10));
+      const openUp = (rect.bottom || 200) + menuH + 8 > vh && (rect.top || 168) > menuH;
+      const top = openUp ? Math.max(10, (rect.top || 168) - menuH - 6) : Math.min(vh - menuH - 10, (rect.bottom || 200) + 6);
+      historyMenu.style.left = `${Math.round(left)}px`;
+      historyMenu.style.top = `${Math.round(top)}px`;
+    });
+
+    historyMenu?.addEventListener('click', (e) => {
+      const btn = e.target.closest('.cf-filter-option[data-history-action]');
+      if (!btn) return;
+      const action = btn.dataset.historyAction;
+      const reportId = state.activeHistoryMenuReportId;
+      closeHistoryMenu();
+      if (!reportId) return;
+      if (action === 'open') window.openSavedCashFlowReport(reportId);
+      else if (action === 'docx') window.downloadSavedCashFlowReport(reportId, 'docx');
+      else if (action === 'pdf') window.downloadSavedCashFlowReport(reportId, 'pdf');
+      else if (action === 'delete') window.deleteSavedCashFlowReport(reportId);
+    });
+
+    document.addEventListener('click', (e) => {
+      if (groupMenu && !groupMenu.classList.contains('hidden')) {
+        const gWrap = document.getElementById('cf-tx-group-popover-wrap');
+        if (gWrap && !gWrap.contains(e.target)) {
+          groupMenu.classList.add('hidden');
+          if (groupTrigger) groupTrigger.setAttribute('aria-expanded', 'false');
+        }
+      }
+      if (typeMenu && !typeMenu.classList.contains('hidden')) {
+        const wrap = document.getElementById('cf-tx-type-popover-wrap');
+        if (wrap && !wrap.contains(e.target)) {
+          typeMenu.classList.add('hidden');
+          if (typeTrigger) typeTrigger.setAttribute('aria-expanded', 'false');
+        }
+      }
+      if (exportMenu && !exportMenu.classList.contains('hidden')) {
+        const eWrap = document.getElementById('cf-export-popover-wrap');
+        if (eWrap && !eWrap.contains(e.target)) {
+          exportMenu.classList.add('hidden');
+          if (exportTrigger) exportTrigger.setAttribute('aria-expanded', 'false');
+        }
+      }
+      if (historyMenu && !historyMenu.classList.contains('hidden')) {
+        const insideTrigger = e.target.closest?.('.cf-row-actions-trigger');
+        if (!insideTrigger && !historyMenu.contains(e.target)) {
+          closeHistoryMenu();
+        }
+      }
+    });
+
+    // Step 1: Sortable Date & Amount headers (matching Transaction Records)
+    document.querySelectorAll('#cf-picker-table th.sortable').forEach((th) => {
+      th.addEventListener('click', () => {
+        const sort = th.dataset.sort;
+        if (!sort) return;
+        if (state.pickerSort.column === sort) {
+          state.pickerSort.order = state.pickerSort.order === 'desc' ? 'asc' : 'desc';
+        } else {
+          state.pickerSort.column = sort;
+          state.pickerSort.order = 'desc';
+        }
+        document.querySelectorAll('#cf-picker-table th.sortable').forEach((el) => {
+          const active = el.dataset.sort === state.pickerSort.column;
+          el.classList.toggle('active', active);
+          el.dataset.order = active ? state.pickerSort.order : 'desc';
+        });
+        renderTransactionPickerRows();
+      });
+    });
+
+    // Step 1: Table header master checkbox (select / clear all visible rows)
     document.getElementById('cf-tx-check-all')?.addEventListener('change', (e) => {
       const checkAll = e.target.checked;
       getFilteredTransactions().forEach((tx) => {
@@ -1094,22 +2947,13 @@
         else state.selectedIds.delete(tx.id);
       });
       renderTransactionPickerRows();
+      applyAutoTypeFilterOnSelection();
+      scheduleLivePreview(120);
     });
 
-    // Select Visible / Clear buttons
-    document.getElementById('cf-btn-select-visible')?.addEventListener('click', () => {
-      const vis = getFilteredTransactions();
-      vis.forEach((tx) => state.selectedIds.add(tx.id));
-      renderTransactionPickerRows();
-    });
-
-    document.getElementById('cf-btn-clear-selected')?.addEventListener('click', () => {
-      state.selectedIds.clear();
-      renderTransactionPickerRows();
-    });
-
-    // Picker row/checkbox click delegation
+    // Picker row click delegation -> immediate summary, auto-type filter & debounced live preview
     document.getElementById('cf-picker-tbody')?.addEventListener('click', (e) => {
+      if (e.target.closest('.chat-desc-truncate')) return;
       const row = e.target.closest('tr.cf-tx-row[data-tx-id]');
       if (!row) return;
       const txId = parseInt(row.dataset.txId, 10);
@@ -1121,6 +2965,7 @@
       else state.selectedIds.delete(txId);
 
       row.classList.toggle('selected', nextChecked);
+      row.classList.toggle('row-selected', nextChecked);
       const cb = row.querySelector('.cf-row-cb');
       if (cb) cb.checked = nextChecked;
 
@@ -1129,11 +2974,69 @@
       if (masterCb) masterCb.checked = visible.length > 0 && visible.every((t) => state.selectedIds.has(t.id));
 
       updateSelectionSummaryUI();
+      applyAutoTypeFilterOnSelection();
+      scheduleLivePreview(140);
     });
 
-    // Ending cash split toggle
-    document.querySelectorAll('#cf-sections-grid input[type="checkbox"][data-section]').forEach((cb) => {
-      cb.addEventListener('change', syncReconciliationVisibility);
+    // Step 2: Live preview updates for Details, Beginning X=Y+Z, Adaptive Ending Split & Signatories
+    document.getElementById('cf-cfg-beg-balance')?.addEventListener('input', () => {
+      handleBeginningFieldEdit('total');
+      scheduleLivePreview(240);
+    });
+    document.getElementById('cf-cfg-beg-hand')?.addEventListener('input', () => {
+      handleBeginningFieldEdit('hand');
+      scheduleLivePreview(240);
+    });
+    document.getElementById('cf-cfg-beg-bank')?.addEventListener('input', () => {
+      handleBeginningFieldEdit('bank');
+      scheduleLivePreview(240);
+    });
+
+    document.getElementById('cf-cfg-end-hand')?.addEventListener('input', () => {
+      recalculateEndingCashSplit('hand');
+      scheduleLivePreview(240);
+    });
+    document.getElementById('cf-cfg-end-bank')?.addEventListener('input', () => {
+      recalculateEndingCashSplit('bank');
+      scheduleLivePreview(240);
+    });
+
+    const liveInputIds = [
+      'cf-cfg-title',
+      'cf-cfg-group-heading',
+      'cf-sig-prep-name',
+      'cf-sig-prep-pos',
+      'cf-sig-aud-name',
+      'cf-sig-aud-pos',
+      'cf-sig-not-name',
+      'cf-sig-not-pos',
+      'cf-sig-adv-name',
+      'cf-sig-adv-pos',
+    ];
+    liveInputIds.forEach((id) => {
+      document.getElementById(id)?.addEventListener('input', () => scheduleLivePreview(300));
+    });
+
+    document.getElementById('cf-cfg-report-date')?.addEventListener('change', () => scheduleLivePreview(120));
+
+    document.querySelectorAll('#cf-step-step2 input[type="checkbox"][data-section]').forEach((cb) => {
+      cb.addEventListener('change', () => {
+        syncReconciliationVisibility();
+        scheduleLivePreview(100);
+      });
+    });
+
+    document.getElementById('cf-sig-adv-enabled')?.addEventListener('change', () => {
+      syncAdviserInputState();
+      scheduleLivePreview(100);
+    });
+
+    document.getElementById('cf-btn-add-adviser')?.addEventListener('click', () => {
+      const advCb = document.getElementById('cf-sig-adv-enabled');
+      if (advCb) advCb.checked = true;
+      syncAdviserInputState();
+      document.getElementById('cf-sig-adv-name')?.focus();
+      scheduleLivePreview(100);
     });
 
     // Load Officers helper
@@ -1143,6 +3046,7 @@
       const treasurer = findRole('treasurer');
       const auditor = findRole('auditor');
       const president = findRole('president');
+      const adviser = findRole('adviser');
       if (treasurer) {
         document.getElementById('cf-sig-prep-name').value = treasurer.name;
         document.getElementById('cf-sig-prep-pos').value = `${treasurer.position}, JPCS`;
@@ -1155,48 +3059,170 @@
         document.getElementById('cf-sig-not-name').value = president.name;
         document.getElementById('cf-sig-not-pos').value = `${president.position}, JPCS`;
       }
+      if (adviser) {
+        const advCb = document.getElementById('cf-sig-adv-enabled');
+        if (advCb) advCb.checked = true;
+        syncAdviserInputState();
+        document.getElementById('cf-sig-adv-name').value = adviser.name;
+        document.getElementById('cf-sig-adv-pos').value = `${adviser.position}, JPCS`;
+      }
+      scheduleLivePreview(100);
       showToast('Loaded active officer names from PondoSync directory.');
     });
 
-    // New Report reset
-    document.getElementById('cf-btn-reset-config')?.addEventListener('click', () => {
-      state.currentReportId = null;
-      state.status = 'draft';
-      state.dirty = false;
-      state.documentJson = null;
-      state.documentHtml = '';
-      state.financialSnapshot = null;
-      state.selectedIds.clear();
-      state.pickerFilter = { search: '', type: 'all', group: '' };
-      const searchEl = document.getElementById('cf-tx-search');
-      if (searchEl) searchEl.value = '';
-      const grpEl = document.getElementById('cf-tx-group-filter');
-      if (grpEl) grpEl.value = '';
-      document.querySelectorAll('#cf-tx-type-filter .cf-type-pill').forEach((b) => {
-        b.classList.toggle('active', b.dataset.type === 'all');
-      });
-      state.config = getDefaultConfig();
-      applyConfigToUI(state.config);
-      renderTransactionPickerRows();
-      setStage('configure');
+    // Live Preview Toolbar Controls
+    document.getElementById('cf-pv-zoom-in')?.addEventListener('click', () => {
+      const stack = document.getElementById('cf-preview-pages-stack');
+      const curScale = parseFloat(stack?.dataset.currentScale || '0.72') || 0.72;
+      state.previewZoom = adjustZoom(state.previewZoom, curScale, 0.1);
+      applyPreviewScaleAndPagination();
+    });
+    document.getElementById('cf-pv-zoom-out')?.addEventListener('click', () => {
+      const stack = document.getElementById('cf-preview-pages-stack');
+      const curScale = parseFloat(stack?.dataset.currentScale || '0.72') || 0.72;
+      state.previewZoom = adjustZoom(state.previewZoom, curScale, -0.1);
+      applyPreviewScaleAndPagination();
+    });
+    document.getElementById('cf-pv-zoom-fit')?.addEventListener('click', () => {
+      state.previewZoom = 'fit';
+      applyPreviewScaleAndPagination();
+    });
+    document.getElementById('cf-pv-prev-page')?.addEventListener('click', () => jumpPreviewToPage(state.previewActivePage - 1, false));
+    document.getElementById('cf-pv-next-page')?.addEventListener('click', () => jumpPreviewToPage(state.previewActivePage + 1, false));
+    document.getElementById('cf-pv-expand')?.addEventListener('click', openExpandedPreview);
+
+    document.getElementById('cf-preview-viewport')?.addEventListener('scroll', (e) => {
+      syncActivePageFromViewportScroll(
+        e.currentTarget,
+        'cf-preview-pages-stack',
+        'cf-pv-page-label',
+        'cf-pv-prev-page',
+        'cf-pv-next-page'
+      );
+    });
+    bindDragPan('cf-preview-viewport');
+    bindDragPan('cf-expand-viewport');
+
+    // Expanded Preview Modal Controls (Single Page + Thumbnail Sidebar)
+    document.getElementById('cf-exp-zoom-in')?.addEventListener('click', () => {
+      const slot = document.getElementById('cf-expand-single-slot');
+      const curScale = parseFloat(slot?.dataset.currentScale || '0.72') || 0.72;
+      state.expandZoom = adjustZoom(state.expandZoom, curScale, 0.1);
+      applyExpandedPreviewScale();
+    });
+    document.getElementById('cf-exp-zoom-out')?.addEventListener('click', () => {
+      const slot = document.getElementById('cf-expand-single-slot');
+      const curScale = parseFloat(slot?.dataset.currentScale || '0.72') || 0.72;
+      state.expandZoom = adjustZoom(state.expandZoom, curScale, -0.1);
+      applyExpandedPreviewScale();
+    });
+    document.getElementById('cf-exp-zoom-fit')?.addEventListener('click', () => {
+      state.expandZoom = 'fit';
+      applyExpandedPreviewScale();
+    });
+    document.getElementById('cf-exp-prev-page')?.addEventListener('click', () => jumpPreviewToPage(state.previewActivePage - 1, true));
+    document.getElementById('cf-exp-next-page')?.addEventListener('click', () => jumpPreviewToPage(state.previewActivePage + 1, true));
+    document.getElementById('cf-exp-close')?.addEventListener('click', closeExpandedPreview);
+    document.getElementById('cf-expand-backdrop')?.addEventListener('click', closeExpandedPreview);
+
+    document.getElementById('cf-expand-thumbs-list')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('.cf-expand-thumb-item[data-thumb-page]');
+      if (!btn) return;
+      const pageNum = parseInt(btn.dataset.thumbPage, 10) || 1;
+      jumpPreviewToPage(pageNum, true);
     });
 
-    // Primary generate & history refresh
-    document.getElementById('cf-btn-generate')?.addEventListener('click', handleGeneratePreview);
-    document.getElementById('cf-btn-refresh-history')?.addEventListener('click', loadMetadataAndHistory);
+    // Lock background page scroll & move by page when scrolling inside Document Preview modal
+    document.getElementById('cf-expand-backdrop')?.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+    }, { passive: false });
 
-    // Stage 2 actions
-    document.getElementById('cf-btn-back-config')?.addEventListener('click', () => setStage('configure'));
-    document.getElementById('cf-editor-title-input')?.addEventListener('input', () => {
+    document.querySelector('#cf-preview-expand-modal .cf-expand-header')?.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+    }, { passive: false });
+
+    document.getElementById('cf-expand-viewport')?.addEventListener('wheel', (e) => {
+      if (!state.expandOpen) return;
+      const vp = e.currentTarget;
+      const dy = e.deltaY || 0;
+      if (Math.abs(dy) < 2) return;
+
+      const scrollable = state.expandZoom !== 'fit' && ((vp.scrollHeight || 0) > (vp.clientHeight || 0) + 6);
+      if (scrollable) {
+        const atTop = (vp.scrollTop || 0) <= 1;
+        const atBottom = (vp.scrollTop || 0) + (vp.clientHeight || 0) >= (vp.scrollHeight || 0) - 2;
+        if ((dy < 0 && !atTop) || (dy > 0 && !atBottom)) {
+          e.stopPropagation();
+          return;
+        }
+      }
+
+      e.preventDefault();
+      e.stopPropagation();
+      const now = Date.now();
+      if (now - (state.lastExpandWheelAt || 0) < 220) return;
+      state.lastExpandWheelAt = now;
+      if (dy > 0) jumpPreviewToPage(state.previewActivePage + 1, true);
+      else jumpPreviewToPage(state.previewActivePage - 1, true);
+    }, { passive: false });
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        if (state.expandOpen) closeExpandedPreview();
+        closeAllMenus();
+      } else if (state.expandOpen && e.key === 'ArrowLeft') {
+        e.preventDefault();
+        jumpPreviewToPage(state.previewActivePage - 1, true);
+      } else if (state.expandOpen && e.key === 'ArrowRight') {
+        e.preventDefault();
+        jumpPreviewToPage(state.previewActivePage + 1, true);
+      }
+    });
+
+    // ResizeObserver keeps preview scaling snug & recalculates truncated descriptions on resize/tab switch
+    if (typeof ResizeObserver !== 'undefined') {
+      const pv = document.getElementById('cf-preview-viewport');
+      const ev = document.getElementById('cf-expand-viewport');
+      const pickerTbl = document.getElementById('cf-picker-table');
+      let lastPickerWidth = 0;
+      if (pv || ev || pickerTbl) {
+        state.resizeObserver = new ResizeObserver((entries) => {
+          for (const entry of entries) {
+            if (entry.target === pv && state.previewZoom === 'fit') {
+              applyPreviewScaleAndPagination();
+            } else if (entry.target === ev && state.expandOpen && state.expandZoom === 'fit') {
+              applyExpandedPreviewScale();
+            } else if (entry.target === pickerTbl) {
+              const w = Math.round(entry.contentRect?.width || 0);
+              if (w > 0 && w !== lastPickerWidth) {
+                lastPickerWidth = w;
+                window.syncTableDescTruncation?.('cf-picker-tbody');
+              } else if (w === 0) {
+                lastPickerWidth = 0;
+              }
+            }
+          }
+        });
+        if (pv) state.resizeObserver.observe(pv);
+        if (ev) state.resizeObserver.observe(ev);
+        if (pickerTbl) state.resizeObserver.observe(pickerTbl);
+      }
+    }
+
+    // History refresh & Step 3 editor actions
+    document.getElementById('cf-btn-refresh-history')?.addEventListener('click', loadMetadataAndHistory);
+    document.getElementById('cf-editor-filename-input')?.addEventListener('input', (e) => {
+      state.fileName = e.target.value || '';
       state.dirty = true;
+      state.manualEditsMade = true;
+      validateEditorFileName({ focusOnError: false, allowBlank: true });
       syncStatusAndDirtyUI();
     });
-    document.getElementById('cf-btn-save-draft')?.addEventListener('click', () => saveReport('draft'));
-    document.getElementById('cf-btn-save-final')?.addEventListener('click', () => saveReport('final'));
-    document.getElementById('cf-btn-download-docx')?.addEventListener('click', () => exportCurrentDocument('docx'));
-    document.getElementById('cf-btn-download-pdf')?.addEventListener('click', () => exportCurrentDocument('pdf'));
-    document.getElementById('cf-btn-print-doc')?.addEventListener('click', () => {
-      if (state.editor) window.print();
+    document.getElementById('cf-btn-save-final')?.addEventListener('click', () => saveReport());
+    document.getElementById('cf-ed-pagesize-select')?.addEventListener('change', (e) => {
+      setPaperSize(e.target.value || 'folio');
     });
 
     // Formatting ribbon actions
@@ -1225,9 +3251,6 @@
             .updateAttributes('table', { tableVariant: 'bordered', colWidths: '72.65,27.35' })
             .run();
           break;
-        case 'page-break':
-          chain.insertPageBreak().run();
-          break;
       }
       syncEditorToolbarUI();
     });
@@ -1255,13 +3278,13 @@
       const btn = e.target.closest('.cf-page-pill[data-jump-page]');
       if (!btn) return;
       const pageNum = parseInt(btn.dataset.jumpPage, 10) || 1;
-      state.activePage = pageNum;
       const viewport = document.getElementById('cf-doc-viewport');
-      const offset = state.pageOffsets[pageNum - 1] || 0;
-      if (viewport) {
-        viewport.scrollTo({ top: offset + (pageNum === 1 ? 0 : 210), behavior: 'smooth' });
+      const frameEl = document.querySelector(`#cf-editor-pages-stack .cf-word-page-frame[data-page-index="${pageNum}"]`);
+      if (viewport && frameEl) {
+        viewport.scrollTo({ top: Math.max(0, frameEl.offsetTop - 12), behavior: 'smooth' });
       }
-      updatePageMetrics();
+      setActivePageEditor(pageNum - 1);
+      state.pageEditors[pageNum - 1]?.commands?.focus?.();
     });
   }
 
@@ -1269,6 +3292,7 @@
     if (!isAdmin()) return;
     if (state.initialized) return;
     buildShellMarkup();
+    syncPaperSizeUI(true);
     bindEvents();
     state.initialized = true;
     if (typeof lucide !== 'undefined') lucide.createIcons();

@@ -11,7 +11,9 @@ const {
   updateUser,
   resetPassword,
   toggleUserStatus,
-  deleteUser
+  deleteUser,
+  bulkToggleStatus,
+  bulkDeleteUsers
 } = require('../controllers/userController');
 
 // All routes require auth and admin privileges
@@ -29,6 +31,10 @@ router.patch('/:id/password', resetPassword);
 
 // Toggle user active status (soft delete)
 router.patch('/:id/status', toggleUserStatus);
+
+// Bulk status toggle & delete (Admin only)
+router.post('/bulk-status', bulkToggleStatus);
+router.post('/bulk-delete', bulkDeleteUsers);
 
 // Delete user (free email)
 router.delete('/:id', deleteUser);

@@ -177,8 +177,35 @@ function listZipEntryNamesAndRead(zipBuf, targetNames = []) {
       prevHtml.includes('TOTAL FUND')
     ));
     test('Only selected records appear (no unpicked expenses mixed in)', !prevHtml.includes('SIKLAB 2025'));
-    test('Untracked ending Cash on Hand displays honest note rather than fake number', prevHtml.includes('Not separately tracked in ledger'));
+    test('Unentered ending Cash on Hand / Bank defaults to 0.00 instead of placeholder text',
+      prevHtml.includes('CASH ON HAND') && prevHtml.includes('₱0.00') && !prevHtml.includes('Not separately tracked in ledger')
+    );
     test('Custom signatories included without hardcoded sample names', prevHtml.includes('ANA OFFICER') && prevHtml.includes('BEN AUDITOR') && !prevHtml.includes('BEATRICE GAYLE C. TADINA'));
+
+    const emptyPreviewRes = await httpReq('POST', '/api/reports/preview', {
+      token: adminToken,
+      body: {
+        title: 'JPCS Lipa Chapter Statement of Cash Flow',
+        reportDate: '2026-12-02',
+        selectedTransactionIds: [],
+        sections: { beginningBalance: true, groupTransactions: true, totalFund: true, endingCashSplit: true },
+        signatories: {
+          preparedBy: { name: 'Ana Officer', position: 'Treasurer, JPCS' },
+          auditedBy: { name: '', position: '' },
+          notedBy: { name: '', position: '' },
+          adviser: { enabled: true, name: '', position: '' },
+        },
+      },
+    });
+    const emptyPrevHtml = emptyPreviewRes.body?.data?.documentHtml || '';
+    test('Empty selection POST /api/reports/preview still renders template with no-record notice',
+      emptyPreviewRes.status === 200 &&
+      emptyPreviewRes.body.success &&
+      emptyPrevHtml.includes('JUNIOR PHILIPPINE COMPUTER SOCIETY - LIPA CHAPTER') &&
+      emptyPrevHtml.includes('STATEMENT OF CASH FLOW') &&
+      emptyPrevHtml.includes('There is still no record selected.') &&
+      emptyPrevHtml.includes('TOTAL FUND')
+    );
 
     // 4. Direct Editing + Draft Persistence + Nullable Dates + Ledger Immutability
     console.log('\nTest 4: Report Draft Persistence & Ledger Immutability');

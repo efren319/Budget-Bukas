@@ -490,11 +490,17 @@ function renderMembers(members) {
     const avatarHtml = `<img src="${base}/auth/avatar/${memberId}?t=${Date.now()}" class="user-avatar-${memberId}" alt="${memberName}" style="display:block;width:100%;height:100%;border-radius:50%;object-fit:cover;" onerror="this.onerror=null;this.src='${fallbackSvg}';">`;
       
     const roleClass = memberRole === 'admin' ? 'badge-primary' : 'badge-secondary';
+    const newDotHtml = member.must_change_password
+      ? '<span class="avatar-new-dot" title="New member — must change password"></span>'
+      : '';
 
     return `
       <div class="member-item">
-        <div class="member-avatar">
-          ${avatarHtml}
+        <div class="avatar-new-wrap">
+          <div class="member-avatar">
+            ${avatarHtml}
+          </div>
+          ${newDotHtml}
         </div>
         <div class="member-info">
           <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px;">
@@ -969,7 +975,55 @@ function initAnalytics() {
     });
   }
 
-  // View By select change
+  // Bind custom pill dropdowns (reusing .fa-year-dropdown pattern)
+  function bindAnalyticsPillDropdown(triggerId, menuId, valId, selectId, onChange) {
+    const trigger = document.getElementById(triggerId);
+    const menu = document.getElementById(menuId);
+    const valEl = document.getElementById(valId);
+    const select = document.getElementById(selectId);
+    if (!trigger || !menu) return;
+
+    trigger.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const willOpen = !menu.classList.contains('open');
+      document.querySelectorAll('.fa-year-menu.open').forEach(m => m.classList.remove('open'));
+      document.querySelectorAll('.fa-year-trigger[aria-expanded]').forEach(t => t.setAttribute('aria-expanded', 'false'));
+      if (willOpen) {
+        menu.classList.add('open');
+        trigger.setAttribute('aria-expanded', 'true');
+      }
+    });
+
+    menu.addEventListener('click', (e) => {
+      const opt = e.target.closest('.fa-year-option');
+      if (!opt) return;
+      e.stopPropagation();
+      const val = opt.dataset.value ?? '';
+      if (valEl) valEl.textContent = opt.textContent.trim();
+      if (select) select.value = val;
+      menu.querySelectorAll('.fa-year-option').forEach(o => o.classList.toggle('active', o === opt));
+      menu.classList.remove('open');
+      trigger.setAttribute('aria-expanded', 'false');
+      if (onChange) onChange(val);
+    });
+
+    document.addEventListener('click', () => {
+      menu.classList.remove('open');
+      trigger.setAttribute('aria-expanded', 'false');
+    });
+  }
+
+  bindAnalyticsPillDropdown('viewby-trigger', 'viewby-menu', 'viewby-val', 'filter-group-by', (val) => {
+    analyticsState.groupBy = val || 'month';
+    loadAnalyticsData();
+  });
+
+  bindAnalyticsPillDropdown('income-source-trigger', 'income-source-menu', 'income-source-val', 'analytics-income-source-filter', (val) => {
+    analyticsState.incomeSource = val || '';
+    loadAnalyticsData();
+  });
+
+  // Fallback native change listeners
   const groupBySelect = document.getElementById('filter-group-by');
   if (groupBySelect) {
     groupBySelect.addEventListener('change', () => {
@@ -978,7 +1032,6 @@ function initAnalytics() {
     });
   }
 
-  // Income Category filter change
   const incomeSourceSelect = document.getElementById('analytics-income-source-filter');
   if (incomeSourceSelect) {
     incomeSourceSelect.addEventListener('change', () => {
@@ -1408,16 +1461,26 @@ function hideCalendarTooltip() {
 
 function syncIncomeSourceFilterOptions(data) {
   const select = document.getElementById('analytics-income-source-filter');
-  if (!select || !data || !data.breakdown) return;
+  const menu = document.getElementById('income-source-menu');
+  const valEl = document.getElementById('income-source-val');
+  if ((!select && !menu) || !data || !data.breakdown) return;
   const sources = data.breakdown.allIncomeSources || (data.breakdown.sources || []).map(s => s.name);
   const currentVal = analyticsState.incomeSource || '';
-  let html = '<option value="">All Categories</option>';
+  let selectHtml = '<option value="">All Categories</option>';
+  let menuHtml = `<div class="fa-year-option${currentVal === '' ? ' active' : ''}" data-value="">All Categories</div>`;
+  let activeLabel = 'All Categories';
+
   sources.forEach(src => {
     const safe = escapeHtml(src);
     const isSelected = src.toLowerCase() === currentVal.toLowerCase();
-    html += `<option value="${safe}"${isSelected ? ' selected' : ''}>${safe}</option>`;
+    if (isSelected) activeLabel = src;
+    selectHtml += `<option value="${safe}"${isSelected ? ' selected' : ''}>${safe}</option>`;
+    menuHtml += `<div class="fa-year-option${isSelected ? ' active' : ''}" data-value="${safe}" title="${safe}">${safe}</div>`;
   });
-  select.innerHTML = html;
+
+  if (select) select.innerHTML = selectHtml;
+  if (menu) menu.innerHTML = menuHtml;
+  if (valEl) valEl.textContent = activeLabel;
 }
 
 async function loadAnalyticsData() {
@@ -2010,32 +2073,6 @@ function renderReportsContent(data) {
     observations.push('No transactions recorded in this period.');
   }
 
-  const startBound = analyticsState.startDate || '';
-  const endBound = analyticsState.endDate || '';
-  const periodRecords = (data.calendarActivity || [])
-    .filter(tx => (!startBound || tx.date >= startBound) && (!endBound || tx.date <= endBound))
-    .slice()
-    .sort((a, b) => (b.date !== a.date ? b.date.localeCompare(a.date) : b.id - a.id));
-
-  const txRowsHtml = periodRecords.length > 0
-    ? periodRecords.map(tx => {
-        const isInc = tx.type === 'income';
-        const catText = escapeHtml(isInc ? (tx.source || tx.category || 'Income') : (tx.category || 'Expense'));
-        const cleanDesc = typeof tx.description === 'string' ? tx.description.trim() : '';
-        const descText = cleanDesc ? escapeHtml(cleanDesc) : '<span class="tx-desc-empty">No description</span>';
-        const amtPrefix = isInc ? '+' : '-';
-        return `
-          <tr>
-            <td>${formatDate(tx.date)}</td>
-            <td><span class="type-badge ${tx.type}">${tx.type}</span></td>
-            <td>${catText}</td>
-            <td>${descText}</td>
-            <td class="reports-tx-amount ${tx.type}">${amtPrefix}${formatPeso(tx.amount)}</td>
-          </tr>
-        `;
-      }).join('')
-    : '<tr><td colspan="5" style="text-align:center;color:var(--text-muted);padding:16px;">No transactions recorded in this period.</td></tr>';
-
   bodyEl.innerHTML = `
     <div class="reports-summary-grid">
       <div class="reports-summary-item">
@@ -2056,23 +2093,6 @@ function renderReportsContent(data) {
       <ul>
         ${observations.map(o => `<li>${o}</li>`).join('')}
       </ul>
-    </div>
-    <div class="reports-tx-section">
-      <h4>Transaction Breakdown (${periodRecords.length})</h4>
-      <div class="reports-tx-table-wrap">
-        <table class="reports-tx-table">
-          <thead>
-            <tr>
-              <th>Date</th>
-              <th>Type</th>
-              <th>Category</th>
-              <th>Description</th>
-              <th>Amount</th>
-            </tr>
-          </thead>
-          <tbody>${txRowsHtml}</tbody>
-        </table>
-      </div>
     </div>
     <div class="analysis-insight">
       <div class="analysis-insight-header">

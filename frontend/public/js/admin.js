@@ -10,6 +10,9 @@ let adminCurrentPage = 1;
 const adminPageSize = 7;
 let adminSortColumn = 'name'; // default sort column
 let adminSortOrder = 'asc'; // default sort order
+let adminSelectionMode = false;
+const selectedAdminUserIds = new Set();
+let visibleSelectableAdminIds = [];
 
 // Attach to global scope immediately
 window.openAddMemberModal = openAddMemberModal;
@@ -21,6 +24,10 @@ window.toggleUserStatus = toggleUserStatus;
 window.deleteUserAccount = deleteUserAccount;
 window.renderAdminUsers = renderAdminUsers;
 window.changeAdminPage = changeAdminPage;
+window.toggleAdminSelectionMode = toggleAdminSelectionMode;
+window.bulkToggleSelectedUsers = bulkToggleSelectedUsers;
+window.bulkDeactivateSelectedUsers = bulkToggleSelectedUsers;
+window.bulkDeleteSelectedUsers = bulkDeleteSelectedUsers;
 
 /**
  * Custom Confirmation Dialog
@@ -121,6 +128,53 @@ function initAdmin() {
     });
   }
 
+  // Bind Select All & row/card selection events for Admin Panel
+  const adminSelectAll = document.getElementById('admin-select-all');
+  if (adminSelectAll) {
+    adminSelectAll.addEventListener('change', (e) => {
+      const checkAll = e.target.checked;
+      const userMap = new Map((currentUsers || []).map((u) => [Number(u.id), u]));
+      const targetIds = getSelectAllTargetIds(userMap, getSelectionLockedActive(userMap));
+      targetIds.forEach((id) => {
+        if (checkAll) selectedAdminUserIds.add(id);
+        else selectedAdminUserIds.delete(id);
+      });
+      syncAdminSelectionDOM();
+    });
+  }
+
+  const adminTbody = document.getElementById('admin-users-tbody');
+  if (adminTbody) {
+    adminTbody.addEventListener('change', (e) => {
+      const cb = e.target.closest('.admin-row-check[data-user-id]');
+      if (!cb) return;
+      toggleAdminUserSelection(cb.dataset.userId, cb.checked);
+    });
+    adminTbody.addEventListener('click', (e) => {
+      if (!adminSelectionMode) return;
+      if (e.target.closest('button, a, input, label, .kebab-menu-container')) return;
+      const tr = e.target.closest('tr[data-user-id]');
+      if (!tr) return;
+      toggleAdminUserSelection(tr.dataset.userId);
+    });
+  }
+
+  const adminCards = document.getElementById('admin-users-cards');
+  if (adminCards) {
+    adminCards.addEventListener('change', (e) => {
+      const cb = e.target.closest('.admin-card-check[data-user-id]');
+      if (!cb) return;
+      toggleAdminUserSelection(cb.dataset.userId, cb.checked);
+    });
+    adminCards.addEventListener('click', (e) => {
+      if (!adminSelectionMode) return;
+      if (e.target.closest('button, a, input, label')) return;
+      const card = e.target.closest('.admin-user-card[data-user-id]');
+      if (!card) return;
+      toggleAdminUserSelection(card.dataset.userId);
+    });
+  }
+
   // Global click listener for kebab menus
   document.addEventListener('click', (e) => {
     const trigger = e.target.closest('.kebab-trigger');
@@ -149,6 +203,7 @@ async function loadAdminUsers() {
     if (tbody) {
       tbody.innerHTML = Array(4).fill(0).map(() => `
         <tr>
+          <td class="col-select-check"></td>
           <td><div class="skeleton skeleton-text" style="width: 150px;"></div></td>
           <td><div class="skeleton skeleton-text" style="width: 180px;"></div></td>
           <td><div class="skeleton skeleton-text" style="width: 100px;"></div></td>
@@ -180,8 +235,9 @@ function buildAdminUserViewModel(user, avatarTimestamp) {
   const statusClass = user.is_active ? 'status-active' : 'status-inactive';
   const statusText = user.is_active ? 'Active' : 'Inactive';
   const rowClass = user.is_active ? '' : 'inactive-user-row';
-  const passStatus = user.must_change_password
-    ? '<span class="type-badge status-new" style="margin-left: 6px; font-size: 0.68rem; padding: 2px 6px;" title="Must change password">New</span>'
+  const isNewMember = Boolean(user.must_change_password);
+  const newDotHtml = isNewMember
+    ? '<span class="avatar-new-dot" title="New member — must change password"></span>'
     : '';
 
   const statusActionText = user.is_active ? 'Deactivate User' : 'Activate User';
@@ -201,12 +257,12 @@ function buildAdminUserViewModel(user, avatarTimestamp) {
     statusClass,
     statusText,
     rowClass,
-    passStatus,
     statusActionText,
     statusActionClass,
     statusActionIcon,
     toggleStatusCall,
-    avatarUrl
+    avatarUrl,
+    newDotHtml
   };
 }
 
@@ -269,18 +325,25 @@ function renderAdminUsers(users = currentUsers) {
   const paginatedUsers = filteredUsers.slice(startIdx, startIdx + adminPageSize);
 
   if (!paginatedUsers || paginatedUsers.length === 0) {
-    tbody.innerHTML = '<tr><td colspan="6" class="text-center" style="padding: 40px; color: var(--text-secondary);">No users found</td></tr>';
+    visibleSelectableAdminIds = [];
+    tbody.innerHTML = '<tr><td colspan="7" class="text-center" style="padding: 40px; color: var(--text-secondary);">No users found</td></tr>';
     if (cardsContainer) {
       cardsContainer.innerHTML = '<div class="empty-state" style="padding: 32px 16px;">No users found</div>';
     }
+    syncAdminSelectionDOM();
     renderAdminPagination(0);
     return;
   }
 
+  const selfId = getCurrentAdminUserId();
   const avatarStamp = Date.now();
   const models = paginatedUsers.map(u => buildAdminUserViewModel(u, avatarStamp));
+  visibleSelectableAdminIds = models.filter(m => Number(m.id) !== selfId).map(m => Number(m.id));
 
   tbody.innerHTML = models.map(m => {
+    const uid = Number(m.id);
+    const isSelf = uid === selfId;
+    const isSelected = !isSelf && selectedAdminUserIds.has(uid);
     const deleteBtnHtml = !m.isActive
       ? `<button class="btn-deactivate" onclick="deleteUserAccount(${m.id})">
            <i data-lucide="trash-2" style="color: var(--danger);"></i> 
@@ -289,18 +352,24 @@ function renderAdminUsers(users = currentUsers) {
       : '';
 
     return `
-      <tr class="${m.rowClass}">
+      <tr class="${m.rowClass} ${isSelected ? 'row-selected' : ''}" data-user-id="${m.id}">
+        <td class="col-select-check">
+          <input type="checkbox" class="bulk-select-check admin-row-check" data-user-id="${m.id}" ${isSelf ? 'disabled title="Cannot select your own account"' : (isSelected ? 'checked' : '')} aria-label="Select user ${m.nameHtml}">
+        </td>
         <td>
           <div style="display: flex; align-items: center; gap: 10px;">
-            <div class="topbar-avatar" style="width: 32px; height: 32px; font-size: 0.8rem;">
-              <img src="${m.avatarUrl}" class="user-avatar-${m.id}" style="width:100%;height:100%;border-radius:50%;object-fit:cover;">
+            <div class="avatar-new-wrap">
+              <div class="topbar-avatar" style="width: 32px; height: 32px; font-size: 0.8rem;">
+                <img src="${m.avatarUrl}" class="user-avatar-${m.id}" style="width:100%;height:100%;border-radius:50%;object-fit:cover;">
+              </div>
+              ${m.newDotHtml}
             </div>
             <strong>${m.nameHtml}</strong>
           </div>
         </td>
         <td>${m.emailHtml}</td>
         <td>${m.positionHtml}</td>
-        <td><span class="type-badge role-${m.roleClass}">${m.roleHtml}</span>${m.passStatus}</td>
+        <td><span class="type-badge role-${m.roleClass}">${m.roleHtml}</span></td>
         <td><span class="type-badge ${m.statusClass}">${m.statusText}</span></td>
         <td style="text-align: center;">
           <div class="kebab-menu-container">
@@ -327,6 +396,9 @@ function renderAdminUsers(users = currentUsers) {
 
   if (cardsContainer) {
     cardsContainer.innerHTML = models.map(m => {
+      const uid = Number(m.id);
+      const isSelf = uid === selfId;
+      const isSelected = !isSelf && selectedAdminUserIds.has(uid);
       const mobileToggleLabel = m.isActive ? 'Deactivate' : 'Activate';
       const mobileDeleteBtn = !m.isActive
         ? `<button type="button" class="btn btn-sm btn-danger admin-card-action-btn" onclick="deleteUserAccount(${m.id})">
@@ -335,11 +407,17 @@ function renderAdminUsers(users = currentUsers) {
         : '';
 
       return `
-        <article class="admin-user-card ${m.rowClass}">
+        <article class="admin-user-card ${m.rowClass} ${isSelected ? 'row-selected' : ''}" data-user-id="${m.id}">
           <div class="admin-user-card-top">
             <div class="admin-user-card-identity">
-              <div class="topbar-avatar admin-user-card-avatar">
-                <img src="${m.avatarUrl}" class="user-avatar-${m.id}" alt="${m.nameHtml}" style="width:100%;height:100%;border-radius:50%;object-fit:cover;">
+              <div class="admin-card-select-wrap">
+                <input type="checkbox" class="bulk-select-check admin-card-check" data-user-id="${m.id}" ${isSelf ? 'disabled title="Cannot select your own account"' : (isSelected ? 'checked' : '')} aria-label="Select user ${m.nameHtml}">
+              </div>
+              <div class="avatar-new-wrap">
+                <div class="topbar-avatar admin-user-card-avatar">
+                  <img src="${m.avatarUrl}" class="user-avatar-${m.id}" alt="${m.nameHtml}" style="width:100%;height:100%;border-radius:50%;object-fit:cover;">
+                </div>
+                ${m.newDotHtml}
               </div>
               <div class="admin-user-card-meta">
                 <h4 class="admin-user-card-name">${m.nameHtml}</h4>
@@ -357,7 +435,7 @@ function renderAdminUsers(users = currentUsers) {
             <div class="admin-user-detail-item">
               <span class="admin-user-detail-label">Role</span>
               <span class="admin-user-detail-badges">
-                <span class="type-badge role-${m.roleClass}">${m.roleHtml}</span>${m.passStatus}
+                <span class="type-badge role-${m.roleClass}">${m.roleHtml}</span>
               </span>
             </div>
           </div>
@@ -378,6 +456,8 @@ function renderAdminUsers(users = currentUsers) {
       `;
     }).join('');
   }
+
+  syncAdminSelectionDOM();
 
   if (typeof lucide !== 'undefined') lucide.createIcons();
   
@@ -587,6 +667,206 @@ function showGeneratedPassword(password) {
   if (modal && display) {
     display.textContent = password;
     modal.classList.add('active');
+  }
+}
+
+function getCurrentAdminUserId() {
+  try {
+    if (typeof getCurrentUser === 'function') {
+      const u = getCurrentUser();
+      if (u && u.id) return Number(u.id);
+    }
+    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem('bb_user') : null;
+    return raw ? Number(JSON.parse(raw).id || 0) : 0;
+  } catch (_) {
+    return 0;
+  }
+}
+
+function getSelectionLockedActive(userMap) {
+  for (const id of selectedAdminUserIds) {
+    const u = userMap.get(Number(id));
+    if (u) return Boolean(u.is_active);
+  }
+  return null;
+}
+
+function getSelectAllTargetIds(userMap, lockedActive) {
+  const visibleUsers = visibleSelectableAdminIds.map((id) => userMap.get(id)).filter(Boolean);
+  if (visibleUsers.length === 0) return [];
+  const targetActive = lockedActive !== null ? lockedActive : Boolean(visibleUsers[0].is_active);
+  return visibleUsers.filter((u) => Boolean(u.is_active) === targetActive).map((u) => Number(u.id));
+}
+
+function syncAdminSelectionDOM() {
+  const selfId = getCurrentAdminUserId();
+  const userMap = new Map((currentUsers || []).map((u) => [Number(u.id), u]));
+  for (const id of Array.from(selectedAdminUserIds)) {
+    if (!userMap.has(id) || id === selfId) selectedAdminUserIds.delete(id);
+  }
+
+  const lockedActive = getSelectionLockedActive(userMap);
+  if (lockedActive !== null) {
+    for (const id of Array.from(selectedAdminUserIds)) {
+      if (Boolean(userMap.get(id).is_active) !== lockedActive) selectedAdminUserIds.delete(id);
+    }
+  }
+
+  const targetMakeActive = lockedActive === false || (lockedActive === null && adminStatusFilter === 'inactive');
+  const countEl = document.getElementById('admin-selected-count');
+  const statusBtn = document.getElementById('btn-admin-bulk-deactivate');
+  const delBtn = document.getElementById('btn-admin-bulk-delete');
+  if (countEl) countEl.textContent = String(selectedAdminUserIds.size);
+  if (delBtn) delBtn.disabled = selectedAdminUserIds.size === 0;
+  if (statusBtn) {
+    statusBtn.disabled = selectedAdminUserIds.size === 0;
+    const mode = targetMakeActive ? 'activate' : 'deactivate';
+    if (statusBtn.dataset.mode !== mode) {
+      statusBtn.dataset.mode = mode;
+      statusBtn.classList.toggle('btn-success-soft', targetMakeActive);
+      statusBtn.classList.toggle('btn-warning-soft', !targetMakeActive);
+      statusBtn.innerHTML = targetMakeActive
+        ? '<i data-lucide="user-check"></i> Activate'
+        : '<i data-lucide="user-x"></i> Deactivate';
+      if (window.lucide && typeof window.lucide.createIcons === 'function') {
+        window.lucide.createIcons();
+      }
+    }
+  }
+
+  const syncTargets = [
+    ['#admin-users-tbody tr[data-user-id]', '.admin-row-check'],
+    ['#admin-users-cards .admin-user-card[data-user-id]', '.admin-card-check'],
+  ];
+  syncTargets.forEach(([rowSel, checkSel]) => {
+    document.querySelectorAll(rowSel).forEach((el) => {
+      const id = Number(el.dataset.userId);
+      const u = userMap.get(id);
+      const isSelf = id === selfId;
+      const incompatible = !isSelf && lockedActive !== null && Boolean(u && u.is_active) !== lockedActive;
+      const isSel = !isSelf && !incompatible && selectedAdminUserIds.has(id);
+      el.classList.toggle('row-selected', isSel);
+      el.classList.toggle('row-select-disabled', incompatible);
+      const cb = el.querySelector(checkSel);
+      if (cb) {
+        cb.disabled = isSelf || incompatible;
+        cb.checked = isSel;
+        cb.title = isSelf
+          ? 'Cannot select your own account'
+          : (incompatible
+            ? `Deselect ${lockedActive ? 'active' : 'inactive'} users to select ${lockedActive ? 'inactive' : 'active'} users`
+            : '');
+      }
+    });
+  });
+
+  const masterCb = document.getElementById('admin-select-all');
+  if (masterCb) {
+    const selectAllIds = getSelectAllTargetIds(userMap, lockedActive);
+    masterCb.disabled = selectAllIds.length === 0;
+    masterCb.checked = selectAllIds.length > 0 && selectAllIds.every((id) => selectedAdminUserIds.has(id));
+  }
+}
+
+function toggleAdminSelectionMode(forceState) {
+  if (typeof isAdmin === 'function' && !isAdmin()) return;
+  const page = document.getElementById('page-admin');
+  const btn = document.getElementById('btn-admin-select-mode');
+  const next = typeof forceState === 'boolean' ? forceState : !adminSelectionMode;
+  adminSelectionMode = next;
+
+  if (!adminSelectionMode) {
+    selectedAdminUserIds.clear();
+  }
+  if (page) page.classList.toggle('selection-mode', adminSelectionMode);
+  if (btn) {
+    btn.classList.toggle('active', adminSelectionMode);
+    const lbl = btn.querySelector('span');
+    if (lbl) lbl.textContent = adminSelectionMode ? 'Done' : 'Select';
+  }
+  syncAdminSelectionDOM();
+}
+
+function toggleAdminUserSelection(userId, forceChecked) {
+  const numId = Number(userId);
+  if (!Number.isInteger(numId) || numId <= 0 || numId === getCurrentAdminUserId()) return;
+  const userMap = new Map((currentUsers || []).map((u) => [Number(u.id), u]));
+  const user = userMap.get(numId);
+  if (!user) return;
+
+  const lockedActive = getSelectionLockedActive(userMap);
+  if (lockedActive !== null && Boolean(user.is_active) !== lockedActive) {
+    syncAdminSelectionDOM();
+    return;
+  }
+
+  const next = typeof forceChecked === 'boolean' ? forceChecked : !selectedAdminUserIds.has(numId);
+  if (next) selectedAdminUserIds.add(numId);
+  else selectedAdminUserIds.delete(numId);
+  syncAdminSelectionDOM();
+}
+
+async function bulkToggleSelectedUsers(forceMakeActive) {
+  const selfId = getCurrentAdminUserId();
+  const userMap = new Map((currentUsers || []).map((u) => [Number(u.id), u]));
+  const lockedActive = getSelectionLockedActive(userMap);
+  if (lockedActive === null && typeof forceMakeActive !== 'boolean') return;
+
+  const makeActive = typeof forceMakeActive === 'boolean' ? forceMakeActive : !lockedActive;
+  const targetIds = Array.from(selectedAdminUserIds).filter((id) => {
+    const u = userMap.get(id);
+    return u && id !== selfId && Boolean(u.is_active) !== makeActive;
+  });
+  if (targetIds.length === 0) return;
+
+  const verb = makeActive ? 'Activate' : 'Deactivate';
+  const detail = makeActive
+    ? 'They will regain access to sign in to the portal.'
+    : 'They will no longer be able to sign in.';
+  const confirmed = await showConfirm(
+    `${verb} Selected Users`,
+    `Are you sure you want to ${verb.toLowerCase()} ${targetIds.length} selected user${targetIds.length === 1 ? '' : 's'}? ${detail}`
+  );
+  if (!confirmed) return;
+
+  try {
+    const res = await apiRequest('/users/bulk-status', {
+      method: 'POST',
+      body: JSON.stringify({ ids: targetIds, is_active: makeActive }),
+    });
+    if (res && res.success) {
+      showToast(res.message || `${targetIds.length} user(s) ${verb.toLowerCase()}d.`);
+      toggleAdminSelectionMode(false);
+      await loadAdminUsers();
+    }
+  } catch (error) {
+    showToast(error.message || `Error ${makeActive ? 'activating' : 'deactivating'} selected users`, 'error');
+  }
+}
+
+async function bulkDeleteSelectedUsers() {
+  const selfId = getCurrentAdminUserId();
+  const ids = Array.from(selectedAdminUserIds).filter((id) => id !== selfId);
+  if (ids.length === 0) return;
+
+  const confirmed = await showConfirm(
+    'Permanently Delete Selected Users',
+    `Are you sure you want to permanently delete ${ids.length} selected user${ids.length === 1 ? '' : 's'} from the database? Their emails will be freed while past financial records remain preserved.`
+  );
+  if (!confirmed) return;
+
+  try {
+    const res = await apiRequest('/users/bulk-delete', {
+      method: 'POST',
+      body: JSON.stringify({ ids }),
+    });
+    if (res && res.success) {
+      showToast(res.message || `${ids.length} user(s) deleted.`, 'success');
+      toggleAdminSelectionMode(false);
+      await loadAdminUsers();
+    }
+  } catch (error) {
+    showToast(error.message || 'Error deleting selected users', 'error');
   }
 }
 

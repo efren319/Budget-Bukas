@@ -228,11 +228,117 @@ async function deleteUser(req, res) {
   }
 }
 
+// Bulk toggle user active status (Admin only)
+async function bulkToggleStatus(req, res) {
+  try {
+    const rawIds = Array.isArray(req.body?.ids) ? req.body.ids : [];
+    const { is_active } = req.body || {};
+    if (typeof is_active !== 'boolean') {
+      return res.status(400).json({ success: false, message: 'is_active must be a boolean.' });
+    }
+
+    const cleanIds = [...new Set(rawIds.map((v) => parseInt(v, 10)).filter((n) => Number.isInteger(n) && n > 0))];
+    if (cleanIds.length === 0) {
+      return res.status(400).json({ success: false, message: 'No valid user IDs provided.' });
+    }
+    if (cleanIds.length > 500) {
+      return res.status(400).json({ success: false, message: 'Cannot update more than 500 users at once.' });
+    }
+
+    const selfId = parseInt(req.user.id, 10);
+    const eligibleIds = is_active ? cleanIds : cleanIds.filter((id) => id !== selfId);
+    const skippedSelf = cleanIds.length - eligibleIds.length;
+
+    if (eligibleIds.length === 0) {
+      return res.status(403).json({ success: false, message: 'Cannot deactivate your own account.' });
+    }
+
+    const placeholders = eligibleIds.map(() => '?').join(', ');
+    const [result] = await pool.query(
+      `UPDATE users SET is_active = ? WHERE id IN (${placeholders})`,
+      [is_active, ...eligibleIds]
+    );
+    const updatedCount = result.affectedRows || 0;
+    const actionWord = is_active ? 'activated' : 'deactivated';
+    const note = skippedSelf > 0 ? ' Your own account was skipped.' : '';
+
+    res.json({
+      success: true,
+      updatedCount,
+      skippedSelf,
+      message: `${updatedCount} user${updatedCount === 1 ? '' : 's'} ${actionWord} successfully.${note}`,
+    });
+  } catch (error) {
+    console.error('Bulk status toggle error:', error);
+    res.status(500).json({ success: false, message: 'Server error during bulk status update.' });
+  }
+}
+
+// Bulk delete users permanently (Admin only)
+async function bulkDeleteUsers(req, res) {
+  try {
+    await userDeleteSchemaReady;
+    const rawIds = Array.isArray(req.body?.ids) ? req.body.ids : [];
+    const cleanIds = [...new Set(rawIds.map((v) => parseInt(v, 10)).filter((n) => Number.isInteger(n) && n > 0))];
+    if (cleanIds.length === 0) {
+      return res.status(400).json({ success: false, message: 'No valid user IDs provided.' });
+    }
+    if (cleanIds.length > 500) {
+      return res.status(400).json({ success: false, message: 'Cannot delete more than 500 users at once.' });
+    }
+
+    const placeholders = cleanIds.map(() => '?').join(', ');
+    const [rows] = await pool.query(
+      `SELECT id, role FROM users WHERE id IN (${placeholders})`,
+      cleanIds
+    );
+    if (rows.length === 0) {
+      return res.status(404).json({ success: false, message: 'No matching users found.' });
+    }
+
+    const selfId = parseInt(req.user.id, 10);
+    const deletableIds = [];
+    let skippedProtected = 0;
+    for (const r of rows) {
+      const uid = parseInt(r.id, 10);
+      if (uid === selfId || (r.role === 'admin' && uid === 1)) {
+        skippedProtected += 1;
+      } else {
+        deletableIds.push(uid);
+      }
+    }
+
+    if (deletableIds.length === 0) {
+      return res.status(403).json({
+        success: false,
+        message: 'Cannot delete your own or primary administrator account.',
+      });
+    }
+
+    const delPlaceholders = deletableIds.map(() => '?').join(', ');
+    const [result] = await pool.query(`DELETE FROM users WHERE id IN (${delPlaceholders})`, deletableIds);
+    const deletedCount = result.affectedRows || 0;
+    const note = skippedProtected > 0 ? ' Protected/self account skipped.' : '';
+
+    res.json({
+      success: true,
+      deletedCount,
+      skippedProtected,
+      message: `${deletedCount} user${deletedCount === 1 ? '' : 's'} permanently deleted.${note}`,
+    });
+  } catch (error) {
+    console.error('Bulk delete users error:', error);
+    res.status(500).json({ success: false, message: 'Server error during bulk user deletion.' });
+  }
+}
+
 module.exports = {
   userValidation,
   createUser,
   updateUser,
   resetPassword,
   toggleUserStatus,
-  deleteUser
+  deleteUser,
+  bulkToggleStatus,
+  bulkDeleteUsers
 };

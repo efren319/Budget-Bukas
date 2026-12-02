@@ -62,7 +62,7 @@
   </script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Outfit:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Lora:wght@500;600;700&family=Outfit:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/cropperjs/1.6.2/cropper.min.css">
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
   <script src="https://unpkg.com/lucide@latest"></script>
@@ -80,14 +80,14 @@
   <link rel="stylesheet" href="css/variables.css">
   <link rel="stylesheet" href="css/base.css?v=2.1">
   <link rel="stylesheet" href="css/layout.css?v=2.1">
-  <link rel="stylesheet" href="css/components.css?v=2.1">
-  <link rel="stylesheet" href="css/dashboard.css?v=3.8">
+  <link rel="stylesheet" href="css/components.css?v=2.4">
+  <link rel="stylesheet" href="css/dashboard.css?v=3.10">
   <link rel="stylesheet" href="css/financial-activity.css?v=1.8">
   <link rel="stylesheet" href="css/animations.css?v=2.1">
   <link rel="stylesheet" href="css/avatar.css">
   <link rel="stylesheet" href="css/glass-card.css?v=2.1">
   <link rel="stylesheet" href="css/skeletons.css">
-  <link rel="stylesheet" href="css/cashflow-report.css?v=2.0">
+  <link rel="stylesheet" href="css/cashflow-report.css?v=3.16">
 
 </head>
 <body>
@@ -274,20 +274,35 @@
       <button class="analytics-tab" data-tab="activity">Financial Activity</button>
     </div>
     <div class="analytics-controls-right">
-      <div class="chart-view-by-selector" id="analytics-income-filter-wrap" style="display: none;">
-        <label for="analytics-income-source-filter" class="chart-view-by-label">Category</label>
-        <select id="analytics-income-source-filter" class="chart-view-by-select">
+      <div class="fa-year-dropdown analytics-dropdown-wrap" id="analytics-income-filter-wrap" style="display: none;">
+        <select id="analytics-income-source-filter" style="display: none;" aria-hidden="true">
           <option value="">All Categories</option>
         </select>
+        <button type="button" class="fa-year-trigger" id="income-source-trigger" aria-haspopup="listbox" aria-expanded="false">
+          <span id="income-source-val">All Categories</span>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+        </button>
+        <div class="fa-year-menu fa-dropdown-wide" id="income-source-menu">
+          <div class="fa-year-option active" data-value="">All Categories</div>
+        </div>
       </div>
-      <div class="chart-view-by-selector" id="analytics-viewby-wrap">
-        <label for="filter-group-by" class="chart-view-by-label">View By</label>
-        <select id="filter-group-by" class="chart-view-by-select">
+      <div class="fa-year-dropdown analytics-dropdown-wrap" id="analytics-viewby-wrap">
+        <select id="filter-group-by" style="display: none;" aria-hidden="true">
           <option value="day">Daily</option>
           <option value="week">Weekly</option>
           <option value="month" selected>Monthly</option>
           <option value="year">Yearly</option>
         </select>
+        <button type="button" class="fa-year-trigger" id="viewby-trigger" aria-haspopup="listbox" aria-expanded="false">
+          <span id="viewby-val">Monthly</span>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+        </button>
+        <div class="fa-year-menu" id="viewby-menu">
+          <div class="fa-year-option" data-value="day">Daily</div>
+          <div class="fa-year-option" data-value="week">Weekly</div>
+          <div class="fa-year-option active" data-value="month">Monthly</div>
+          <div class="fa-year-option" data-value="year">Yearly</div>
+        </div>
       </div>
       <div class="chart-type-selector">
         <button class="chart-type-btn active" data-chart-type="bar">
@@ -865,28 +880,46 @@
 
           <!-- Filters Row -->
           <div class="records-filters" style="margin-bottom: 8px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: var(--space-md); background: rgb(13 9 4 / 60%); border: 1px solid var(--border-color); padding: 14px 20px; border-radius: 12px; backdrop-filter: blur(10px);">
-            <div style="display: flex; align-items: center; gap: var(--space-md); flex-wrap: wrap; flex-grow: 1;">
-              <div class="custom-dropdown" id="filter-type-dropdown" style="width: 150px;">
-                <div class="dropdown-trigger" style="padding: 10px 16px; font-size: 0.85rem; height: 42px; border-radius: 8px;">
-                  <span>All Types</span>
-                  <i data-lucide="chevron-down"></i>
-                </div>
-                <div class="dropdown-menu">
-                  <div class="dropdown-options">
-                    <div class="dropdown-item selected" data-value="">All Types</div>
-                    <div class="dropdown-item" data-value="income">Income</div>
-                    <div class="dropdown-item" data-value="expense">Expense</div>
-                  </div>
+            <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap; flex-grow: 1;">
+              <div class="cf-picker-search" style="max-width: 320px;">
+                <i data-lucide="search"></i>
+                <input type="text" id="filter-search" placeholder="Search category, description, amount..." autocomplete="off">
+              </div>
+
+              <div class="cf-filter-popover-wrap cf-group-popover-wrap" id="records-group-popover-wrap">
+                <button type="button" class="cf-filter-trigger cf-group-trigger" id="records-group-trigger" aria-haspopup="menu" aria-expanded="false" title="Filter by category or source">
+                  <span class="cf-filter-trigger-text" id="records-group-label">All Categories &amp; Sources</span>
+                  <i data-lucide="chevron-down" class="cf-chevron-icon"></i>
+                </button>
+                <div class="cf-filter-popup cf-group-popup hidden" id="records-group-menu" role="menu" aria-label="Category and source filter"></div>
+                <input type="hidden" id="filter-group">
+              </div>
+
+              <div class="cf-filter-popover-wrap" id="filter-type-dropdown">
+                <button type="button" class="cf-filter-trigger" id="filter-type-trigger" aria-haspopup="menu" aria-expanded="false" title="Filter by transaction type">
+                  <i data-lucide="filter"></i>
+                  <span id="filter-type-label">All Types</span>
+                </button>
+                <div class="cf-filter-popup hidden" id="filter-type-menu" role="menu" aria-label="Transaction type filter">
+                  <button type="button" class="cf-filter-option active" data-value="" role="menuitemradio" aria-checked="true">
+                    <span>All Types</span><i data-lucide="check"></i>
+                  </button>
+                  <button type="button" class="cf-filter-option" data-value="income" role="menuitemradio" aria-checked="false">
+                    <span>Income</span><i data-lucide="check"></i>
+                  </button>
+                  <button type="button" class="cf-filter-option" data-value="expense" role="menuitemradio" aria-checked="false">
+                    <span>Expense</span><i data-lucide="check"></i>
+                  </button>
                 </div>
                 <input type="hidden" id="filter-type">
               </div>
 
               <!-- Custom Date Range Picker Dropdown (matches Financial Date Filter layout & function) -->
-              <div class="custom-dropdown rec-date-dropdown" id="date-range-picker-dropdown" style="width: 290px; position: relative;">
-                <div class="dropdown-trigger" id="date-range-trigger" style="padding: 10px 16px; font-size: 0.85rem; height: 42px; border-radius: 8px; display: flex; align-items: center; justify-content: space-between; cursor: pointer; user-select: none;">
-                  <span id="date-range-display">Select Date Range</span>
-                  <i data-lucide="calendar" class="rec-date-icon" style="width: 16px; height: 16px; color: #fff;"></i>
-                </div>
+              <div class="rec-date-dropdown" id="date-range-picker-dropdown" style="width: 245px; position: relative;">
+                <button type="button" class="cf-filter-trigger cf-group-trigger" id="date-range-trigger" style="width: 100%; cursor: pointer; user-select: none;">
+                  <span id="date-range-display" class="cf-filter-trigger-text">Select Date Range</span>
+                  <i data-lucide="calendar" class="rec-date-icon" style="width: 15px; height: 15px;"></i>
+                </button>
                 
                 <!-- Date Picker Panel -->
                 <div class="dropdown-menu rec-date-panel" id="date-range-panel">
@@ -941,11 +974,26 @@
                 <input type="hidden" id="filter-start">
                 <input type="hidden" id="filter-end">
               </div>
+            </div>
 
-              <div class="search-bar" style="max-width: 320px; width: 100%; margin: 0; background: var(--bg-input); border: 1px solid var(--border-color); border-radius: 8px; height: 42px; display: flex; align-items: center; padding: 0 14px;">
-                <i data-lucide="search" style="width: 16px; height: 16px; color: var(--text-muted); margin-right: 8px;"></i>
-                <input type="text" id="filter-search" placeholder="Search category, description, amount..." style="background: transparent; border: none; outline: none; color: var(--text-primary); font-size: 0.85rem; width: 100%;">
-              </div>
+            <button type="button" class="btn btn-secondary btn-select-mode hidden" id="btn-records-select-mode" onclick="toggleRecordsSelectionMode()" title="Select records for bulk delete">
+              <i data-lucide="check-square"></i><span>Select</span>
+            </button>
+          </div>
+
+          <!-- Bulk Action Bar (shown only when Select mode is active) -->
+          <div class="bulk-action-bar" id="records-bulk-bar" aria-live="polite">
+            <div class="bulk-action-info">
+              <span class="bulk-count-badge" id="records-selected-count">0</span>
+              <span class="bulk-count-label">selected</span>
+            </div>
+            <div class="bulk-action-buttons">
+              <button type="button" class="btn btn-sm btn-danger" id="btn-records-bulk-delete" onclick="bulkDeleteTransactions()" disabled>
+                <i data-lucide="trash-2"></i> Delete
+              </button>
+              <button type="button" class="btn btn-sm btn-secondary" onclick="toggleRecordsSelectionMode(false)">
+                Cancel
+              </button>
             </div>
           </div>
 
@@ -954,17 +1002,21 @@
             <div class="premium-table-container">
               <table class="data-table" id="records-table">
                 <colgroup>
-                  <col style="width: 11%;">
-                  <col style="width: 9%;">
+                  <col class="col-select-check" style="width: 44px;">
+                  <col style="width: 12%;">
+                  <col style="width: 12%;">
                   <col style="width: 11%;">
                   <col style="width: 15%;">
-                  <col style="width: 20%;">
-                  <col style="width: 14%;">
-                  <col style="width: 11%;">
+                  <col style="width: 18%;">
+                  <col style="width: 13%;">
+                  <col style="width: 10%;">
                   <col style="width: 9%;">
                 </colgroup>
                 <thead>
                   <tr>
+                    <th class="col-select-check">
+                      <input type="checkbox" class="bulk-select-check" id="records-select-all" title="Select all visible records" aria-label="Select all visible records">
+                    </th>
                     <th class="sortable" data-sort="date">Date <i data-lucide="arrow-up-down"></i></th>
                     <th>Type</th>
                     <th class="sortable" data-sort="amount">Amount <i data-lucide="arrow-up-down"></i></th>
@@ -1005,76 +1057,89 @@
           <div class="ai-chat-wrapper" id="ai-chat-wrapper">
             <!-- EMPTY STATE (shown before first message) -->
             <div class="ai-empty-state" id="ai-empty-state">
-              <div class="ai-empty-icon">
-                <i data-lucide="sparkles"></i>
-              </div>
+              <p class="ai-empty-greeting">Hi, <span id="ai-greeting-name">Member</span></p>
               <h2 class="ai-empty-title">What would you like to know about finances today?</h2>
               <p class="ai-empty-desc">Your intelligent finance assistant — powered by PondoSync data</p>
 
               <div class="ai-empty-input-area">
-                <div class="ai-active-format-tags" id="ai-format-tags-empty"></div>
-                <div class="ai-input-box" id="ai-input-empty">
-                  <button class="ai-format-toggle-btn" id="ai-format-toggle-empty" type="button" title="Format options" aria-label="Format options">
-                    <i data-lucide="plus"></i>
-                  </button>
-                  <div class="ai-format-menu hidden" id="ai-format-menu-empty">
-                    <div class="ai-format-menu-title">Response Format</div>
-                    <label class="ai-format-option">
-                      <span class="ai-format-option-info"><i data-lucide="bar-chart-3"></i> Graph</span>
-                      <input type="checkbox" class="ai-format-check" data-format="graph">
-                      <span class="ai-format-slider"></span>
-                    </label>
-                    <label class="ai-format-option">
-                      <span class="ai-format-option-info"><i data-lucide="table"></i> Table</span>
-                      <input type="checkbox" class="ai-format-check" data-format="table" checked>
-                      <span class="ai-format-slider"></span>
-                    </label>
-                    <label class="ai-format-option">
-                      <span class="ai-format-option-info"><i data-lucide="layout-dashboard"></i> Overview</span>
-                      <input type="checkbox" class="ai-format-check" data-format="overview" checked>
-                      <span class="ai-format-slider"></span>
-                    </label>
+                <div class="ai-input-box ai-composer-card glass-card" id="ai-input-empty">
+                  <div class="glass-glow-bottom"></div>
+                  <div class="glass-glow-bright"></div>
+                  <div class="glass-glow-top"></div>
+                  <div class="glass-sheen"></div>
+                  <div class="glass-edge"></div>
+                  <div class="glass-card-content ai-composer-body">
+                    <div class="ai-active-format-tags" id="ai-format-tags-empty"></div>
+                    <div class="ai-composer-inner">
+                      <textarea id="ai-input-field-empty" class="ai-composer-textarea" rows="1" placeholder="Ask anything about your finances..."></textarea>
+                      <div class="ai-composer-actions">
+                        <div class="ai-composer-left">
+                          <button class="ai-format-toggle-btn ai-tools-pill" id="ai-format-toggle-empty" type="button" title="Format options" aria-label="Format options">
+                            <i data-lucide="sliders-horizontal"></i>
+                            <span>Tools</span>
+                          </button>
+                        </div>
+                        <div class="ai-composer-right">
+                          <button class="ai-mode-toggle active" id="ai-mode-toggle-empty" type="button" title="AI Mode: Click to toggle" aria-label="Toggle AI mode">
+                            <i data-lucide="sparkles" class="ai-mode-icon-ai"></i>
+                            <span class="ai-mode-label">AI</span>
+                          </button>
+                          <button class="ai-send-btn" id="ai-send-empty" type="button" aria-label="Send">
+                            <i data-lucide="arrow-up"></i>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
                   </div>
-                  <input type="text" id="ai-input-field-empty" placeholder="Ask anything about your finances...">
-                  <button class="ai-mode-toggle active" id="ai-mode-toggle-empty" title="AI Mode: Click to toggle" aria-label="Toggle AI mode">
-                    <i data-lucide="sparkles" class="ai-mode-icon-ai"></i>
-                    <span class="ai-mode-label">AI</span>
-                  </button>
-                  <button id="ai-send-empty" aria-label="Send">
-                    <i data-lucide="arrow-up"></i>
-                  </button>
+                </div>
+                <div class="ai-format-menu hidden" id="ai-format-menu-empty">
+                  <div class="ai-format-menu-title">Response Format</div>
+                  <label class="ai-format-option">
+                    <span class="ai-format-option-info"><i data-lucide="bar-chart-3"></i> Graph</span>
+                    <input type="checkbox" class="ai-format-check" data-format="graph">
+                    <span class="ai-format-slider"></span>
+                  </label>
+                  <label class="ai-format-option">
+                    <span class="ai-format-option-info"><i data-lucide="table"></i> Table</span>
+                    <input type="checkbox" class="ai-format-check" data-format="table" checked>
+                    <span class="ai-format-slider"></span>
+                  </label>
+                  <label class="ai-format-option">
+                    <span class="ai-format-option-info"><i data-lucide="layout-dashboard"></i> Overview</span>
+                    <input type="checkbox" class="ai-format-check" data-format="overview" checked>
+                    <span class="ai-format-slider"></span>
+                  </label>
                 </div>
               </div>
 
               <div class="ai-suggestion-grid" id="ai-suggestion-grid">
-                <button class="ai-suggest-chip" data-query="Generate a financial report for October 2025">
-                  <i data-lucide="file-text"></i> Monthly Report (Oct 2025)
+                <button class="ai-suggest-chip" type="button" data-query="Generate a financial report for October 2025">
+                  <i data-lucide="file-text"></i>
+                  <span>Generate a financial report for October 2025</span>
                 </button>
-                <button class="ai-suggest-chip" data-query="Show me the breakdown of expenses by category">
-                  <i data-lucide="pie-chart"></i> Expenses by Category
+                <button class="ai-suggest-chip" type="button" data-query="Show me the breakdown of expenses by category">
+                  <i data-lucide="pie-chart"></i>
+                  <span>Show me the breakdown of expenses by category</span>
                 </button>
-                <button class="ai-suggest-chip" data-query="Compare our income and expenses for October and November 2025">
-                  <i data-lucide="scale"></i> Compare Oct & Nov 2025
-                </button>
-                <button class="ai-suggest-chip" data-query="Give me a financial summary of SIKLAB">
-                  <i data-lucide="sparkles"></i> Summary of SIKLAB Event
-                </button>
-                <button class="ai-suggest-chip" data-query="What was our highest expense?">
-                  <i data-lucide="trending-down"></i> Highest Recorded Expense
-                </button>
-                <button class="ai-suggest-chip" data-query="What is our total balance?">
-                  <i data-lucide="wallet"></i> Total Organization Balance
+                <button class="ai-suggest-chip" type="button" data-query="Compare our income and expenses for October and November 2025">
+                  <i data-lucide="scale"></i>
+                  <span>Compare our income and expenses for October and November 2025</span>
                 </button>
               </div>
             </div>
 
             <!-- ACTIVE CHAT (shown after first message) -->
             <div class="ai-chat-active hidden" id="ai-chat-active">
+              <div class="ai-chat-topbar">
+                <button class="ai-new-chat-btn" id="ai-new-chat-btn" type="button" title="Start a new chat">
+                  <i data-lucide="square-pen"></i>
+                  <span>New chat</span>
+                </button>
+              </div>
               <div class="ai-messages-scroll" id="ai-messages-scroll">
                 <!-- Messages rendered by JS -->
               </div>
               <div class="ai-chat-footer">
-                <div class="ai-active-format-tags" id="ai-format-tags-active"></div>
                 <div class="ai-edit-banner hidden" id="ai-edit-banner">
                   <div class="ai-edit-banner-info">
                     <i data-lucide="edit-2"></i>
@@ -1084,36 +1149,53 @@
                     <i data-lucide="x"></i> <span>Cancel</span>
                   </button>
                 </div>
-                <div class="ai-input-box" id="ai-input-active">
-                  <button class="ai-format-toggle-btn" id="ai-format-toggle-active" type="button" title="Format options" aria-label="Format options">
-                    <i data-lucide="plus"></i>
-                  </button>
-                  <div class="ai-format-menu hidden" id="ai-format-menu-active">
-                    <div class="ai-format-menu-title">Response Format</div>
-                    <label class="ai-format-option">
-                      <span class="ai-format-option-info"><i data-lucide="bar-chart-3"></i> Graph</span>
-                      <input type="checkbox" class="ai-format-check" data-format="graph">
-                      <span class="ai-format-slider"></span>
-                    </label>
-                    <label class="ai-format-option">
-                      <span class="ai-format-option-info"><i data-lucide="table"></i> Table</span>
-                      <input type="checkbox" class="ai-format-check" data-format="table" checked>
-                      <span class="ai-format-slider"></span>
-                    </label>
-                    <label class="ai-format-option">
-                      <span class="ai-format-option-info"><i data-lucide="layout-dashboard"></i> Overview</span>
-                      <input type="checkbox" class="ai-format-check" data-format="overview" checked>
-                      <span class="ai-format-slider"></span>
-                    </label>
+                <div class="ai-input-box ai-composer-card glass-card" id="ai-input-active">
+                  <div class="glass-glow-bottom"></div>
+                  <div class="glass-glow-bright"></div>
+                  <div class="glass-glow-top"></div>
+                  <div class="glass-sheen"></div>
+                  <div class="glass-edge"></div>
+                  <div class="glass-card-content ai-composer-body">
+                    <div class="ai-active-format-tags" id="ai-format-tags-active"></div>
+                    <div class="ai-composer-inner">
+                      <textarea id="ai-input-field-active" class="ai-composer-textarea" rows="1" placeholder="Ask a follow-up question..."></textarea>
+                      <div class="ai-composer-actions">
+                        <div class="ai-composer-left">
+                          <button class="ai-format-toggle-btn ai-tools-pill" id="ai-format-toggle-active" type="button" title="Format options" aria-label="Format options">
+                            <i data-lucide="sliders-horizontal"></i>
+                            <span>Tools</span>
+                          </button>
+                        </div>
+                        <div class="ai-composer-right">
+                          <button class="ai-mode-toggle active" id="ai-mode-toggle-active" type="button" title="AI Mode: Click to toggle" aria-label="Toggle AI mode">
+                            <i data-lucide="sparkles" class="ai-mode-icon-ai"></i>
+                            <span class="ai-mode-label">AI</span>
+                          </button>
+                          <button class="ai-send-btn" id="ai-send-active" type="button" aria-label="Send">
+                            <i data-lucide="arrow-up"></i>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
                   </div>
-                  <input type="text" id="ai-input-field-active" placeholder="Ask a follow-up question...">
-                  <button class="ai-mode-toggle active" id="ai-mode-toggle-active" title="AI Mode: Click to toggle" aria-label="Toggle AI mode">
-                    <i data-lucide="sparkles" class="ai-mode-icon-ai"></i>
-                    <span class="ai-mode-label">AI</span>
-                  </button>
-                  <button id="ai-send-active" aria-label="Send">
-                    <i data-lucide="arrow-up"></i>
-                  </button>
+                </div>
+                <div class="ai-format-menu hidden" id="ai-format-menu-active">
+                  <div class="ai-format-menu-title">Response Format</div>
+                  <label class="ai-format-option">
+                    <span class="ai-format-option-info"><i data-lucide="bar-chart-3"></i> Graph</span>
+                    <input type="checkbox" class="ai-format-check" data-format="graph">
+                    <span class="ai-format-slider"></span>
+                  </label>
+                  <label class="ai-format-option">
+                    <span class="ai-format-option-info"><i data-lucide="table"></i> Table</span>
+                    <input type="checkbox" class="ai-format-check" data-format="table" checked>
+                    <span class="ai-format-slider"></span>
+                  </label>
+                  <label class="ai-format-option">
+                    <span class="ai-format-option-info"><i data-lucide="layout-dashboard"></i> Overview</span>
+                    <input type="checkbox" class="ai-format-check" data-format="overview" checked>
+                    <span class="ai-format-slider"></span>
+                  </label>
                 </div>
               </div>
             </div>
@@ -1129,12 +1211,17 @@
           </div>
         </div>
 
-        <!-- Filters & Search Bar Row — Add New User on left, filters on right -->
+        <!-- Filters & Search Bar Row — Add New User + Select on left, filters on right -->
         <div class="records-filters" style="margin-bottom: 0; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: var(--space-md); background: rgb(13 9 4 / 60%); border: 1px solid var(--border-color); padding: 14px 20px; border-radius: 12px; backdrop-filter: blur(10px);">
-          <!-- Left: Add New User -->
-          <button class="btn btn-primary" id="btn-add-member" onclick="openAddMemberModal()" style="height: 42px; white-space: nowrap; flex-shrink: 0;">
-            <i data-lucide="user-plus"></i> Add New User
-          </button>
+          <!-- Left: Add New User + Select Mode -->
+          <div class="admin-actions-left">
+            <button class="btn btn-primary" id="btn-add-member" onclick="openAddMemberModal()" style="height: 42px; white-space: nowrap; flex-shrink: 0;">
+              <i data-lucide="user-plus"></i> Add New User
+            </button>
+            <button type="button" class="btn btn-secondary btn-select-mode" id="btn-admin-select-mode" onclick="toggleAdminSelectionMode()" title="Select users for bulk actions">
+              <i data-lucide="check-square"></i><span>Select</span>
+            </button>
+          </div>
 
           <!-- Right: Status filter + Search -->
           <div class="admin-filters-right">
@@ -1162,20 +1249,43 @@
           </div>
         </div>
 
+        <!-- Bulk Action Bar (shown only when Select mode is active) -->
+        <div class="bulk-action-bar" id="admin-bulk-bar" aria-live="polite">
+          <div class="bulk-action-info">
+            <span class="bulk-count-badge" id="admin-selected-count">0</span>
+            <span class="bulk-count-label">selected</span>
+          </div>
+          <div class="bulk-action-buttons">
+            <button type="button" class="btn btn-sm btn-warning-soft" id="btn-admin-bulk-deactivate" onclick="bulkToggleSelectedUsers()" disabled>
+              <i data-lucide="user-x"></i> Deactivate
+            </button>
+            <button type="button" class="btn btn-sm btn-danger" id="btn-admin-bulk-delete" onclick="bulkDeleteSelectedUsers()" disabled>
+              <i data-lucide="trash-2"></i> Delete
+            </button>
+            <button type="button" class="btn btn-sm btn-secondary" onclick="toggleAdminSelectionMode(false)">
+              Cancel
+            </button>
+          </div>
+        </div>
+
         <!-- Admin Table Wrapper: flex-column keeps pagination anchored at bottom -->
         <div class="admin-table-wrapper">
           <div class="premium-table-container">
             <table id="admin-users-table" class="data-table">
               <colgroup>
+                <col class="col-select-check" style="width: 44px;">
                 <col style="width: 20%;">
-                <col style="width: 24%;">
                 <col style="width: 23%;">
-                <col style="width: 10%;">
-                <col style="width: 10%;">
+                <col style="width: 21%;">
+                <col style="width: 12%;">
                 <col style="width: 13%;">
+                <col style="width: 11%;">
               </colgroup>
               <thead>
                 <tr>
+                  <th class="col-select-check">
+                    <input type="checkbox" class="bulk-select-check" id="admin-select-all" title="Select all visible users" aria-label="Select all visible users">
+                  </th>
                   <th class="sortable" data-sort="name">User <i data-lucide="arrow-up-down"></i></th>
                   <th>Email</th>
                   <th class="sortable" data-sort="position">Position <i data-lucide="arrow-up-down"></i></th>
@@ -1622,16 +1732,16 @@
   <script src="js/config.js"></script>
   <script src="js/api.js?v=2.2"></script>
 
-  <script src="js/app.js?v=2.1"></script>
+  <script src="js/app.js?v=2.2"></script>
   <script src="js/dashboard.js?v=3.0"></script>
   <script src="js/financial-activity.js?v=1.3"></script>
-  <script src="js/transactions.js?v=3.1"></script>
+  <script src="js/transactions.js?v=3.5"></script>
   <script src="js/receipts.js"></script>
-  <script src="js/chatbot.js"></script>
+  <script src="js/chatbot.js?v=1.1"></script>
   <script src="js/cursor-glow.js"></script>
-  <script src="js/admin.js?v=2.1"></script>
+  <script src="js/admin.js?v=2.3"></script>
   <script src="js/vendor/tiptap-editor.bundle.js?v=1.0"></script>
-  <script src="js/cashflow-report.js?v=2.0"></script>
+  <script src="js/cashflow-report.js?v=3.16"></script>
   <!-- 3D Dashboard Background Script -->
   <script type="module" src="js/dashboard-3d.js?v=2.1"></script>
   <script>

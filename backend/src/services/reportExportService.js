@@ -28,6 +28,65 @@ const PDFDocument = require('pdfkit');
 
 const TEMPLATE_BG_PATH = path.join(__dirname, '../assets/cashflow-template-bg.png');
 
+const PAGE_SIZE_SPECS = {
+  folio: {
+    key: 'folio',
+    docxWidth: 12240,
+    docxHeight: 18720,
+    marginTop: 3384,
+    marginBottom: 1440,
+    marginLeft: 1440,
+    marginRight: 1440,
+    contentDxa: 9360,
+    bgPxW: 816,
+    bgPxH: 1248,
+    pdfWidth: 612,
+    pdfHeight: 936,
+    pdfMarginTop: 169.2,
+    pdfMarginBottom: 72,
+    pdfMarginX: 72,
+  },
+  letter: {
+    key: 'letter',
+    docxWidth: 12240,
+    docxHeight: 15840,
+    marginTop: 2952,
+    marginBottom: 1224,
+    marginLeft: 1440,
+    marginRight: 1440,
+    contentDxa: 9360,
+    bgPxW: 816,
+    bgPxH: 1056,
+    pdfWidth: 612,
+    pdfHeight: 792,
+    pdfMarginTop: 147.6,
+    pdfMarginBottom: 61.2,
+    pdfMarginX: 72,
+  },
+  a4: {
+    key: 'a4',
+    docxWidth: 11906,
+    docxHeight: 16838,
+    marginTop: 3120,
+    marginBottom: 1296,
+    marginLeft: 1368,
+    marginRight: 1368,
+    contentDxa: 9170,
+    bgPxW: 794,
+    bgPxH: 1123,
+    pdfWidth: 595.28,
+    pdfHeight: 841.89,
+    pdfMarginTop: 156,
+    pdfMarginBottom: 64.8,
+    pdfMarginX: 68.4,
+  },
+};
+
+function resolvePageSpec(pageSize) {
+  const key = String(pageSize || 'folio').trim().toLowerCase();
+  return PAGE_SIZE_SPECS[key] || PAGE_SIZE_SPECS.folio;
+}
+
 let cachedBgBuffer = null;
 function getTemplateBgBuffer() {
   if (!cachedBgBuffer) {
@@ -118,8 +177,8 @@ function buildDocxParagraph(node, { defaultSizeHalfPts = 22, forceBold = false, 
   });
 }
 
-function buildDocxTable(tableNode) {
-  const CONTENT_WIDTH_DXA = 9360; // 8.5in (12240) - 2in margins (2880) matching copy finance statement.docx
+function buildDocxTable(tableNode, contentWidthDxa = 9360) {
+  const CONTENT_WIDTH_DXA = contentWidthDxa;
   const isBorderless = tableNode.attrs?.tableVariant === 'borderless';
   const rowsData = Array.isArray(tableNode.content) ? tableNode.content : [];
   const firstRowCells = rowsData[0]?.content || [];
@@ -211,7 +270,7 @@ function buildDocxTable(tableNode) {
   });
 }
 
-function buildDocxChildrenFromDocJson(docJson) {
+function buildDocxChildrenFromDocJson(docJson, contentWidthDxa = 9360) {
   const blocks = Array.isArray(docJson?.content) ? docJson.content : [];
   const children = [];
 
@@ -239,7 +298,7 @@ function buildDocxChildrenFromDocJson(docJson) {
         });
       });
     } else if (node.type === 'table') {
-      children.push(buildDocxTable(node));
+      children.push(buildDocxTable(node, contentWidthDxa));
     }
   }
 
@@ -252,8 +311,9 @@ function buildDocxChildrenFromDocJson(docJson) {
 /**
  * Generate a complete editable Word (.docx) Buffer matching copy finance statement.docx.
  */
-async function exportReportToDocxBuffer({ title = 'Cash Flow Statement', docJson }) {
+async function exportReportToDocxBuffer({ title = 'Cash Flow Statement', docJson, pageSize = 'folio' }) {
   const bgBuffer = getTemplateBgBuffer();
+  const spec = resolvePageSpec(pageSize);
 
   const headerWithStationery = new Header({
     children: [
@@ -263,7 +323,7 @@ async function exportReportToDocxBuffer({ title = 'Cash Flow Statement', docJson
           new ImageRun({
             data: bgBuffer,
             type: 'png',
-            transformation: { width: 816, height: 1248 },
+            transformation: { width: spec.bgPxW, height: spec.bgPxH },
             floating: {
               horizontalPosition: {
                 relative: HorizontalPositionRelativeFrom.PAGE,
@@ -291,14 +351,14 @@ async function exportReportToDocxBuffer({ title = 'Cash Flow Statement', docJson
         properties: {
           page: {
             size: {
-              width: 12240,  // 8.5 in
-              height: 18720, // 13.0 in (US/PH Folio portrait)
+              width: spec.docxWidth,
+              height: spec.docxHeight,
             },
             margin: {
-              top: 3384,   // 2.35 in — clears official letterhead
-              bottom: 1440,// 1.0 in — clears footer artwork
-              left: 1440,
-              right: 1440,
+              top: spec.marginTop,
+              bottom: spec.marginBottom,
+              left: spec.marginLeft,
+              right: spec.marginRight,
               header: 720,
               footer: 720,
             },
@@ -307,7 +367,7 @@ async function exportReportToDocxBuffer({ title = 'Cash Flow Statement', docJson
         headers: {
           default: headerWithStationery,
         },
-        children: buildDocxChildrenFromDocJson(docJson),
+        children: buildDocxChildrenFromDocJson(docJson, spec.contentDxa),
       },
     ],
   });
@@ -400,15 +460,16 @@ function collectParagraphTextAndStyle(node, { defaultPts = 11, forceBold = false
   };
 }
 
-async function exportReportToPdfBuffer({ title = 'Cash Flow Statement', docJson }) {
+async function exportReportToPdfBuffer({ title = 'Cash Flow Statement', docJson, pageSize = 'folio' }) {
   const bgBuffer = getTemplateBgBuffer();
   const fonts = resolvePdfFonts();
-  const PAGE_W = 612;
-  const PAGE_H = 936;
-  const MARGIN_TOP = 169.2; // 2.35in
-  const MARGIN_BOTTOM = 72; // 1.0in
-  const MARGIN_X = 72;      // 1.0in
-  const CONTENT_W = PAGE_W - MARGIN_X * 2; // 468pt
+  const spec = resolvePageSpec(pageSize);
+  const PAGE_W = spec.pdfWidth;
+  const PAGE_H = spec.pdfHeight;
+  const MARGIN_TOP = spec.pdfMarginTop;
+  const MARGIN_BOTTOM = spec.pdfMarginBottom;
+  const MARGIN_X = spec.pdfMarginX;
+  const CONTENT_W = PAGE_W - MARGIN_X * 2;
   const MAX_Y = PAGE_H - MARGIN_BOTTOM;
 
   return new Promise((resolve, reject) => {
