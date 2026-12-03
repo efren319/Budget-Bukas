@@ -80,7 +80,7 @@
   <link rel="stylesheet" href="css/variables.css">
   <link rel="stylesheet" href="css/base.css?v=2.1">
   <link rel="stylesheet" href="css/layout.css?v=2.1">
-  <link rel="stylesheet" href="css/components.css?v=2.4">
+  <link rel="stylesheet" href="css/components.css?v=2.7">
   <link rel="stylesheet" href="css/dashboard.css?v=3.10">
   <link rel="stylesheet" href="css/financial-activity.css?v=1.8">
   <link rel="stylesheet" href="css/animations.css?v=2.1">
@@ -88,6 +88,8 @@
   <link rel="stylesheet" href="css/glass-card.css?v=2.1">
   <link rel="stylesheet" href="css/skeletons.css">
   <link rel="stylesheet" href="css/cashflow-report.css?v=3.16">
+  <!-- [OPTIONAL MODULE: Identity Verification] -->
+  <link rel="stylesheet" href="css/identity-verification.css?v=2.0">
 
 </head>
 <body>
@@ -176,8 +178,11 @@
               <span class="topbar-user-name" id="user-name" style="display: none;">User</span>
               <span class="topbar-user-role" id="user-role" style="display: none;">Member</span>
             </div>
-            <div class="topbar-avatar" id="user-avatar" role="button" tabindex="0" title="Settings" aria-label="Open settings">
-              <div class="skeleton skeleton-avatar" style="width: 100%; height: 100%; margin: 0;"></div>
+            <div class="avatar-new-wrap">
+              <div class="topbar-avatar" id="user-avatar" role="button" tabindex="0" title="Settings" aria-label="Open settings">
+                <div class="skeleton skeleton-avatar" style="width: 100%; height: 100%; margin: 0;"></div>
+              </div>
+              <span class="iv-badge-slot iv-badge-slot-pfp" id="topbar-iv-badge" data-iv-user-id=""></span>
             </div>
             <button class="btn-logout" id="btn-logout" title="Logout">
               <i data-lucide="log-out"></i>
@@ -1364,16 +1369,21 @@
                   <div class="profile-layout">
                     <div class="profile-left">
                       <span class="profile-avatar-label">Avatar</span>
-                      <div class="topbar-avatar avatar-preview-trigger" id="settings-avatar-preview">
-                        <i data-lucide="user"></i>
-                        <div class="pfp-edit-badge">
-                          <i data-lucide="pencil"></i>
+                      <div class="avatar-new-wrap">
+                        <div class="topbar-avatar avatar-preview-trigger" id="settings-avatar-preview">
+                          <i data-lucide="user"></i>
+                          <div class="pfp-edit-badge">
+                            <i data-lucide="pencil"></i>
+                          </div>
                         </div>
+                        <span class="iv-badge-slot iv-badge-slot-pfp iv-badge-slot-lg" id="settings-iv-badge" data-iv-user-id=""></span>
                       </div>
                     </div>
                     <div class="profile-right">
-                      <div class="form-section-title">
-                        <h4><i data-lucide="user"></i> Personal Information</h4>
+                      <div class="form-section-title" style="display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: var(--space-md); padding-bottom: var(--space-sm); border-bottom: 1px solid var(--border-color);">
+                        <h4 style="margin-bottom: 0; padding-bottom: 0; border-bottom: none;"><i data-lucide="user"></i> Personal Information</h4>
+                        <!-- [OPTIONAL MODULE: Identity Verification Settings Slot] -->
+                        <div id="identity-verification-settings-slot"></div>
                       </div>
                       <div class="form-group">
                         <label for="settings-name">Full Name</label>
@@ -1732,18 +1742,20 @@
   <script src="js/config.js"></script>
   <script src="js/api.js?v=2.2"></script>
 
-  <script src="js/app.js?v=2.2"></script>
-  <script src="js/dashboard.js?v=3.0"></script>
+  <script src="js/app.js?v=2.4"></script>
+  <script src="js/dashboard.js?v=3.2"></script>
   <script src="js/financial-activity.js?v=1.3"></script>
   <script src="js/transactions.js?v=3.5"></script>
   <script src="js/receipts.js"></script>
   <script src="js/chatbot.js?v=1.1"></script>
   <script src="js/cursor-glow.js"></script>
-  <script src="js/admin.js?v=2.3"></script>
+  <script src="js/admin.js?v=2.5"></script>
   <script src="js/vendor/tiptap-editor.bundle.js?v=1.0"></script>
   <script src="js/cashflow-report.js?v=3.16"></script>
+  <!-- [OPTIONAL MODULE: Identity Verification] -->
+  <script src="js/identity-verification.js?v=2.3"></script>
   <!-- 3D Dashboard Background Script -->
-  <script type="module" src="js/dashboard-3d.js?v=2.1"></script>
+  <script type="module" src="js/dashboard-3d.js?v=2.2"></script>
   <script>
     // Initialize Lucide icons
     lucide.createIcons();

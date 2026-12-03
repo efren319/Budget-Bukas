@@ -411,6 +411,8 @@
     window.removeEventListener('resize', resize);
     window.removeEventListener('mousemove', onMouseMove);
     window.removeEventListener('pondosync-perf-change', onPerfChange);
+    window.removeEventListener('pondosync-pause-3d', onExternalPause);
+    window.removeEventListener('pondosync-resume-3d', onExternalResume);
 
     scene.traverse((obj) => {
       if (obj.geometry) obj.geometry.dispose();
@@ -428,6 +430,17 @@
     composer.dispose();
     renderer.dispose();
   }
+
+  function onExternalPause() {
+    if (pauseLoopRef) pauseLoopRef();
+  }
+
+  function onExternalResume() {
+    if (resumeLoopRef) resumeLoopRef();
+  }
+
+  window.addEventListener('pondosync-pause-3d', onExternalPause);
+  window.addEventListener('pondosync-resume-3d', onExternalResume);
 
   window.addEventListener('pagehide', disposeScene, { once: true });
 

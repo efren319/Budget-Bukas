@@ -982,10 +982,12 @@ td.empty-state {
 
 .settings-panel-inner {
   flex: 1;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   position: relative;
   background: var(--bg-card);
+  overflow: hidden;
 }
 
 /* Removed old toggle styles */
@@ -1075,6 +1077,8 @@ td.empty-state {
   padding: var(--space-lg);
   width: 39rem;
   flex: 1;
+  min-height: 0;
+  overflow-y: auto;
 }
 
 .settings-panel-inner .settings-subtitle {
@@ -2450,4 +2454,45 @@ td.empty-state {
 
 .calendar-day-btn.empty {
   pointer-events: none;
+}
+
+/* ============================================================
+   NON-STACKING BACKDROP GOVERNANCE (SINGLE ACTIVE OVERLAY BLUR/DIM)
+   Hides lower darken/blur backdrops whenever a higher overlay opens,
+   and restores them automatically when the top layer closes.
+   ============================================================ */
+body:has(.modal-overlay.active, .avatar-lightbox.active, .avatar-crop-modal.active, .cf-preview-modal.open) .settings-backdrop.active,
+body:has(.modal-overlay.active, .avatar-lightbox.active, .avatar-crop-modal.active, .cf-preview-modal.open, .settings-backdrop.active) .sidebar-overlay.active {
+  background: transparent !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+/* Hide avatar lightbox backdrop & photo layer cleanly when crop modal or a higher modal opens above it */
+body:has(.avatar-crop-modal.active, .iv-modal-overlay.active, #force-password-modal.active, #confirm-modal.active, .cf-preview-modal.open) .avatar-lightbox.active {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+body:has(.avatar-crop-modal.active, .iv-modal-overlay.active, #force-password-modal.active, #confirm-modal.active, .cf-preview-modal.open) .avatar-lightbox.active .avatar-lightbox-backdrop {
+  background: transparent !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+/* Hide crop modal backdrop when an even higher modal (e.g. force-password / confirm / IV) opens above it */
+body:has(.iv-modal-overlay.active, #force-password-modal.active, #confirm-modal.active, .cf-preview-modal.open) .avatar-crop-modal.active .avatar-crop-backdrop {
+  background: transparent !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+/* Keep only the topmost active modal's darken/blur backdrop visible when modals stack */
+.modal-overlay.active:has(~ .modal-overlay.active),
+body:has(#iv-modals-host .modal-overlay.active, .avatar-lightbox.active, .avatar-crop-modal.active, .cf-preview-modal.open) > .modal-overlay.active:not(#force-password-modal),
+body:has(#force-password-modal.active) .modal-overlay.active:not(#force-password-modal),
+body:has(.cf-preview-modal.open) .modal-overlay.active:not(#force-password-modal) {
+  background: transparent !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
 }

@@ -17,6 +17,9 @@
   "author": "JPCS BatStateU Lipa",
   "license": "MIT",
   "dependencies": {
+    "@tensorflow/tfjs": "^4.22.0",
+    "@tensorflow/tfjs-backend-wasm": "^4.22.0",
+    "@vladmandic/face-api": "^1.7.15",
     "bcryptjs": "^2.4.3",
     "cors": "^2.8.5",
     "docx": "^9.16.2",
@@ -29,6 +32,8 @@
     "mysql2": "^3.11.0",
     "pdfkit": "^0.21.0",
     "pg": "^8.20.0",
-    "pondosync": "file:.."
+    "pondosync": "file:..",
+    "sharp": "^0.35.6",
+    "tesseract.js": "^7.0.0"
   }
 }

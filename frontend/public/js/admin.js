@@ -363,6 +363,7 @@ function renderAdminUsers(users = currentUsers) {
                 <img src="${m.avatarUrl}" class="user-avatar-${m.id}" style="width:100%;height:100%;border-radius:50%;object-fit:cover;">
               </div>
               ${m.newDotHtml}
+              <span class="iv-badge-slot iv-badge-slot-pfp" data-iv-user-id="${m.id}"></span>
             </div>
             <strong>${m.nameHtml}</strong>
           </div>
@@ -418,6 +419,7 @@ function renderAdminUsers(users = currentUsers) {
                   <img src="${m.avatarUrl}" class="user-avatar-${m.id}" alt="${m.nameHtml}" style="width:100%;height:100%;border-radius:50%;object-fit:cover;">
                 </div>
                 ${m.newDotHtml}
+                <span class="iv-badge-slot iv-badge-slot-pfp" data-iv-user-id="${m.id}"></span>
               </div>
               <div class="admin-user-card-meta">
                 <h4 class="admin-user-card-name">${m.nameHtml}</h4>
@@ -460,6 +462,9 @@ function renderAdminUsers(users = currentUsers) {
   syncAdminSelectionDOM();
 
   if (typeof lucide !== 'undefined') lucide.createIcons();
+  if (window.PondoSyncIdentityVerification?.hydrateBadges) {
+    window.PondoSyncIdentityVerification.hydrateBadges();
+  }
   
   // Render centered bottom pagination bar
   renderAdminPagination(totalPages);

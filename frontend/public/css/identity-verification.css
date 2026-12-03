@@ -1,0 +1,1130 @@
+/* ============================================
+   Optional Identity Verification Module Styles
+   Follows PondoSync dark brown/black + gold theme tokens.
+   Safe to delete along with identity-verification.js to detach module.
+   ============================================ */
+
+/* ---- Glowing Scalloped Verified Seal Badge (Lower-Left PFP + Shine) ---- */
+.iv-badge-slot {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: middle;
+}
+
+.iv-badge-slot:empty {
+  display: none;
+}
+
+.iv-badge-slot-pfp {
+  position: absolute;
+  bottom: -3px;
+  left: -3px;
+  z-index: 4;
+  line-height: 0;
+  pointer-events: auto;
+}
+
+.iv-badge-slot-pfp.iv-badge-slot-lg {
+  bottom: 2px;
+  left: 2px;
+}
+
+@keyframes ivBadgeGlow {
+  0%, 100% {
+    filter:
+      drop-shadow(0 1px 2px rgba(0, 0, 0, 0.85))
+      drop-shadow(0 0 3px rgba(245, 184, 0, 0.42));
+  }
+  50% {
+    filter:
+      drop-shadow(0 1px 2px rgba(0, 0, 0, 0.85))
+      drop-shadow(0 0 5px rgba(255, 200, 36, 0.62));
+  }
+}
+
+@keyframes ivBadgeShine {
+  0%, 18% {
+    transform: translateX(-20px) skewX(-22deg);
+    opacity: 0;
+  }
+  26% {
+    opacity: 0.95;
+  }
+  56% {
+    transform: translateX(42px) skewX(-22deg);
+    opacity: 0.95;
+  }
+  64%, 100% {
+    transform: translateX(42px) skewX(-22deg);
+    opacity: 0;
+  }
+}
+
+.iv-verified-badge {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  margin-left: 5px;
+  width: 17px;
+  height: 17px;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  vertical-align: middle;
+  transition: transform 0.18s cubic-bezier(0.34, 1.56, 0.64, 1);
+  animation: ivBadgeGlow 2.6s ease-in-out infinite;
+}
+
+.iv-verified-badge.iv-pfp-badge {
+  margin-left: 0;
+  width: 17px;
+  height: 17px;
+}
+
+.iv-badge-slot-lg .iv-verified-badge.iv-pfp-badge {
+  width: 30px;
+  height: 30px;
+}
+
+.iv-seal-svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+  overflow: visible;
+}
+
+.iv-seal-shine {
+  animation: ivBadgeShine 3.2s ease-in-out infinite;
+}
+
+.iv-verified-badge:hover {
+  transform: scale(1.16);
+}
+
+.iv-verified-badge .iv-badge-text {
+  display: none;
+}
+
+body.iv-camera-active .iv-verified-badge,
+body.iv-camera-active .iv-seal-shine {
+  animation: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .iv-verified-badge,
+  .iv-seal-shine,
+  .iv-step5-pfp-badge .iv-verified-badge {
+    animation: none !important;
+    opacity: 1 !important;
+    transform: none !important;
+  }
+}
+
+/* ---- Minimal Profile Settings Verify Trigger ---- */
+.iv-settings-minimal {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  margin-top: 0;
+}
+
+.iv-minimal-verify-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 11px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  border-color: rgba(211, 172, 119, 0.42);
+  color: var(--gold-light);
+  background: rgba(211, 172, 119, 0.1);
+}
+
+.iv-minimal-verify-btn:hover {
+  border-color: rgba(211, 172, 119, 0.78);
+  background: rgba(211, 172, 119, 0.22);
+  color: #fff6df;
+}
+
+.iv-minimal-verify-btn svg {
+  width: 14px;
+  height: 14px;
+  color: var(--gold);
+}
+
+/* ---- Profile Settings Card ---- */
+.iv-settings-card {
+  margin-top: var(--space-lg);
+}
+
+.iv-settings-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+  flex-wrap: wrap;
+}
+
+.iv-settings-header h4 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 0.92rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.iv-settings-header h4 svg {
+  width: 17px;
+  height: 17px;
+  color: var(--gold);
+}
+
+.iv-settings-desc {
+  margin: 0 0 14px;
+  font-size: 0.8rem;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.iv-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  border: 1px solid var(--border-color);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text-secondary);
+}
+
+.iv-status-pill.verified {
+  border-color: rgba(52, 199, 89, 0.4);
+  background: rgba(52, 199, 89, 0.14);
+  color: var(--success);
+}
+
+.iv-status-pill.pending {
+  border-color: rgba(211, 172, 119, 0.42);
+  background: rgba(211, 172, 119, 0.14);
+  color: var(--gold-light);
+}
+
+.iv-status-pill.warning {
+  border-color: rgba(255, 184, 0, 0.42);
+  background: rgba(255, 184, 0, 0.14);
+  color: var(--warning);
+}
+
+.iv-status-pill.danger {
+  border-color: rgba(255, 59, 92, 0.4);
+  background: rgba(255, 59, 92, 0.14);
+  color: var(--danger);
+}
+
+.iv-settings-alert {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(255, 184, 0, 0.28);
+  background: rgba(255, 184, 0, 0.08);
+  color: var(--text-primary);
+  font-size: 0.78rem;
+  line-height: 1.45;
+  margin-bottom: 14px;
+}
+
+.iv-settings-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+}
+
+.iv-disclaimer-note {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-color);
+  font-size: 0.73rem;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+
+/* ---- Modals ---- */
+.iv-modal-overlay {
+  z-index: 9200;
+  background: rgba(6, 4, 2, 0.92);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+/* Pause heavy 3D/glass-blur dashboard compositor layers behind live webcam for native 30-60 FPS */
+body.iv-camera-active #dashboard-3d-container,
+body.iv-camera-active > canvas {
+  display: none !important;
+}
+
+body.iv-camera-active #app-wrapper {
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+
+body.iv-camera-active #app-wrapper * {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  filter: none !important;
+  animation-play-state: paused !important;
+}
+
+.iv-modal-box {
+  width: min(600px, 94vw);
+  max-height: 92vh;
+  border-radius: var(--radius-xl);
+  border: none;
+  outline: none;
+  box-shadow: 0 22px 58px rgba(0, 0, 0, 0.72);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.iv-modal-box.glass-card::after {
+  display: none;
+}
+
+.iv-modal-box.glass-card:hover {
+  transform: none;
+}
+
+.iv-modal-box.iv-modal-narrow {
+  width: min(460px, 94vw);
+}
+
+.iv-modal-content {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: 92vh;
+}
+
+.iv-modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 18px 22px 10px;
+  background: transparent;
+}
+
+.iv-modal-title-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.iv-modal-header h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 1.05rem;
+  font-family: var(--font-display);
+  color: var(--gold-light);
+}
+
+.iv-modal-header h3 svg {
+  width: 17px;
+  height: 17px;
+  color: var(--gold);
+}
+
+.iv-modal-close {
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: var(--text-secondary);
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: color 0.18s ease, background 0.18s ease, border-color 0.18s ease;
+}
+
+.iv-modal-close:hover {
+  background: rgba(255, 255, 255, 0.1);
+  border-color: rgba(211, 172, 119, 0.35);
+  color: var(--text-primary);
+}
+
+.iv-modal-body {
+  padding: 4px 22px 22px;
+  overflow-y: auto;
+}
+
+/* ---- 5-Step Progress Stepper (Matches Cash Flow Report) ---- */
+.iv-stage-stepper {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 0;
+  margin-bottom: 18px;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  flex-wrap: wrap;
+}
+
+.iv-step-line {
+  width: 24px;
+  border: 0;
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+  margin: 0;
+  flex-shrink: 0;
+}
+
+.iv-stage-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 2px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: var(--font-primary);
+  font-size: 13px;
+  font-weight: 400;
+  cursor: pointer;
+  transition: color 0.18s ease;
+  white-space: nowrap;
+}
+
+.iv-stage-tab:hover:not(:disabled):not(.active) {
+  background: transparent;
+  color: var(--text-primary);
+}
+
+.iv-stage-tab:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 4px;
+}
+
+.iv-stage-tab:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.iv-stage-tab.completed:disabled {
+  opacity: 1;
+  cursor: default;
+}
+
+.iv-stage-tab.active {
+  background: transparent;
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+.iv-stage-tab.completed:not(.active) {
+  color: var(--text-secondary);
+}
+
+.iv-stage-num {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  display: grid;
+  place-items: center;
+  font-style: normal;
+  font-size: 11px;
+  font-weight: 600;
+  background: transparent;
+  color: inherit;
+  flex-shrink: 0;
+  transition: background 0.18s ease, border-color 0.18s ease, color 0.18s ease;
+}
+
+.iv-stage-tab.active .iv-stage-num {
+  background: transparent;
+  border-color: var(--gold);
+  color: var(--gold);
+}
+
+.iv-stage-tab.completed:not(.active) .iv-stage-num {
+  background: var(--gold);
+  border-color: var(--gold);
+  color: #2a1c05;
+}
+
+/* ---- Minimalist Privacy Line & Consent ---- */
+.iv-privacy-mini {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  margin-bottom: 16px;
+  font-size: 0.76rem;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
+.iv-privacy-mini svg {
+  width: 15px;
+  height: 15px;
+  color: var(--gold);
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.iv-learn-more-btn {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--gold-light);
+  font-size: 0.74rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.iv-learn-more-btn:hover {
+  text-decoration: underline;
+}
+
+.iv-privacy-extra {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  font-size: 0.72rem;
+  color: var(--text-muted);
+}
+
+.iv-privacy-extra p {
+  margin: 0 0 6px;
+}
+
+.iv-consent-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin-top: 14px;
+  cursor: pointer;
+  font-size: 0.78rem;
+  color: var(--text-primary);
+  line-height: 1.4;
+}
+
+.iv-consent-check input {
+  margin-top: 2px;
+  accent-color: var(--gold);
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+}
+
+.iv-field-label {
+  display: block;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  margin-bottom: 8px;
+}
+
+.iv-id-type-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.iv-id-type-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 11px 13px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-color);
+  background: rgba(255, 255, 255, 0.02);
+  cursor: pointer;
+  transition: border-color 0.18s ease, background 0.18s ease;
+  text-align: left;
+}
+
+.iv-id-type-card.selected {
+  border-color: var(--gold);
+  background: rgba(211, 172, 119, 0.1);
+}
+
+.iv-id-type-card strong {
+  font-size: 0.83rem;
+  color: var(--text-primary);
+}
+
+.iv-id-type-card span {
+  font-size: 0.72rem;
+  color: var(--text-secondary);
+}
+
+.iv-unsupported-note {
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  margin-bottom: 14px;
+}
+
+/* ---- Upload Dropzone & Preview ---- */
+.iv-upload-zone {
+  border: 1.5px dashed rgba(211, 172, 119, 0.32);
+  border-radius: var(--radius-md);
+  padding: 18px 16px;
+  text-align: center;
+  background: rgba(0, 0, 0, 0.2);
+  cursor: pointer;
+  transition: border-color 0.2s ease, background 0.2s ease;
+}
+
+.iv-upload-zone:hover,
+.iv-upload-zone.drag-over {
+  border-color: var(--gold);
+  background: rgba(211, 172, 119, 0.08);
+}
+
+.iv-upload-preview-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.iv-upload-preview-img {
+  max-width: 100%;
+  max-height: 170px;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  object-fit: contain;
+  background: #0a0704;
+}
+
+/* ---- Extracted Summary Grid ---- */
+.iv-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 14px;
+  padding: 14px;
+  border-radius: var(--radius-md);
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid var(--border-color);
+  margin-bottom: 14px;
+}
+
+.iv-summary-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.iv-summary-item.full {
+  grid-column: 1 / -1;
+}
+
+.iv-summary-label {
+  font-size: 0.69rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+}
+
+.iv-summary-val {
+  font-size: 0.85rem;
+  font-weight: 500;
+  color: var(--text-primary);
+  word-break: break-word;
+}
+
+/* ---- Live Camera Stage (Text top inside, :) below oval, 5 vertical steps beside) ---- */
+.iv-camera-stage {
+  width: 100%;
+}
+
+.iv-camera-layout {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 20px;
+  width: 100%;
+}
+
+.iv-camera-frame {
+  position: relative;
+  isolation: isolate;
+  flex: 1 1 auto;
+  max-width: 375px;
+  aspect-ratio: 4 / 3;
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  border: 1.5px solid rgba(211, 172, 119, 0.38);
+  background: #070503;
+}
+
+.iv-camera-video,
+.iv-camera-snapshot {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  background: #000;
+}
+
+.iv-camera-video {
+  transform: scaleX(-1);
+}
+
+.iv-face-oval {
+  position: absolute;
+  z-index: 2;
+  inset: 20% 29% 20%;
+  border-radius: 50% / 47%;
+  border: 2.5px solid rgba(211, 172, 119, 0.86);
+  box-shadow: 0 0 0 9999px rgba(6, 4, 2, 0.56);
+  pointer-events: none;
+  transition: border-color 0.2s ease, box-shadow 0.25s ease, transform 0.25s ease;
+}
+
+.iv-face-oval.hint-closer {
+  transform: scale(1.05);
+}
+
+.iv-face-oval.hint-farther {
+  transform: scale(0.88);
+}
+
+.iv-face-oval.ready {
+  border-color: #34c759;
+  box-shadow:
+    0 0 0 9999px rgba(6, 4, 2, 0.56),
+    0 0 18px rgba(52, 199, 89, 0.68),
+    inset 0 0 14px rgba(52, 199, 89, 0.22);
+}
+
+.iv-face-oval.angle-verified {
+  border-color: #4ade80;
+  border-width: 3px;
+  box-shadow:
+    0 0 0 9999px rgba(6, 4, 2, 0.56),
+    0 0 28px rgba(74, 222, 128, 0.92),
+    inset 0 0 20px rgba(74, 222, 128, 0.34);
+}
+
+.iv-cam-top-overlay {
+  position: absolute;
+  top: 6px;
+  left: 10px;
+  right: 10px;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  pointer-events: none;
+}
+
+.iv-cam-top-overlay .iv-camera-guidance {
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: rgba(12, 9, 6, 0.72);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  font-size: 0.74rem;
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--text-primary);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.75);
+}
+
+.iv-cam-top-overlay .iv-camera-subhint {
+  margin-top: 2px;
+  font-size: 0.63rem;
+  line-height: 1.2;
+  color: rgba(240, 232, 220, 0.84);
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
+}
+
+.iv-cam-bottom-overlay {
+  position: absolute;
+  bottom: 6px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  perspective: 140px;
+}
+
+.iv-coach-face {
+  width: 30px;
+  height: 30px;
+  color: var(--gold-light);
+  filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.85));
+  transition: color 0.2s ease, transform 0.25s ease;
+}
+
+.iv-coach-face.pose-center {
+  animation: ivCoachPulse 1.8s ease-in-out infinite;
+}
+
+.iv-coach-face.pose-closer {
+  animation: ivCoachCloser 1.3s ease-in-out infinite;
+}
+
+.iv-coach-face.pose-farther {
+  animation: ivCoachFarther 1.3s ease-in-out infinite;
+}
+
+.iv-coach-face.pose-left {
+  animation: ivCoachLeft 1.35s ease-in-out infinite;
+}
+
+.iv-coach-face.pose-right {
+  animation: ivCoachRight 1.35s ease-in-out infinite;
+}
+
+.iv-coach-face.pose-verified {
+  color: #4ade80;
+  filter: drop-shadow(0 0 10px rgba(74, 222, 128, 0.85));
+}
+
+@keyframes ivCoachPulse {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.06); }
+}
+
+@keyframes ivCoachCloser {
+  0%, 100% { transform: scale(0.88); }
+  55% { transform: scale(1.22); }
+}
+
+@keyframes ivCoachFarther {
+  0%, 100% { transform: scale(1.14); }
+  55% { transform: scale(0.76); }
+}
+
+@keyframes ivCoachLeft {
+  0%, 100% { transform: translateX(0) rotateY(0deg); }
+  55% { transform: translateX(-6px) rotateY(-24deg); }
+}
+
+@keyframes ivCoachRight {
+  0%, 100% { transform: translateX(0) rotateY(0deg); }
+  55% { transform: translateX(6px) rotateY(24deg); }
+}
+
+/* Minimalist vertical 5 pose steps beside camera */
+.iv-pose-steps-vert {
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+  min-width: 126px;
+  flex-shrink: 0;
+}
+
+.iv-pose-pill {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 0.78rem;
+  font-weight: 500;
+  color: var(--text-muted);
+  transition: color 0.2s ease, transform 0.2s ease;
+}
+
+.iv-pose-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(255, 255, 255, 0.22);
+  background: transparent;
+  flex-shrink: 0;
+  transition: border-color 0.2s ease, background 0.2s ease, box-shadow 0.2s ease;
+}
+
+.iv-pose-pill.active {
+  color: var(--gold-light);
+  font-weight: 600;
+}
+
+.iv-pose-pill.active .iv-pose-dot {
+  border-color: var(--gold);
+  background: var(--gold);
+  box-shadow: 0 0 8px rgba(211, 172, 119, 0.6);
+}
+
+.iv-pose-pill.done {
+  color: #4ade80;
+}
+
+.iv-pose-pill.done .iv-pose-dot {
+  border-color: #34c759;
+  background: #34c759;
+  box-shadow: 0 0 8px rgba(52, 199, 89, 0.65);
+}
+
+/* ---- Step 5 Verified PFP & Smooth Lower-Left Pop Animation ---- */
+.iv-step5-hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  padding: 18px 8px 12px;
+}
+
+.iv-step5-pfp-wrap {
+  position: relative;
+  width: 88px;
+  height: 88px;
+  margin-bottom: 14px;
+}
+
+.iv-step5-pfp-ring {
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  overflow: hidden;
+  border: 2px solid rgba(211, 172, 119, 0.55);
+  background: radial-gradient(circle at 30% 25%, rgba(211, 172, 119, 0.22), rgba(20, 14, 9, 0.96));
+  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.55), 0 0 18px rgba(211, 172, 119, 0.16);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--gold-light);
+  font-family: var(--font-display);
+  font-size: 1.75rem;
+  font-weight: 700;
+}
+
+.iv-step5-pfp-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.iv-step5-pfp-badge {
+  bottom: 0;
+  left: -2px;
+  pointer-events: none;
+}
+
+.iv-step5-pfp-badge .iv-verified-badge {
+  width: 30px;
+  height: 30px;
+  cursor: default;
+  transform-origin: center center;
+  animation:
+    ivBadgePopIn 0.68s cubic-bezier(0.22, 1, 0.36, 1) forwards,
+    ivBadgeGlow 2.6s ease-in-out 0.68s infinite;
+}
+
+.iv-step5-pfp-badge .iv-verified-badge:hover {
+  transform: none;
+}
+
+@keyframes ivBadgePopIn {
+  0% {
+    opacity: 0;
+    transform: scale(0.12);
+  }
+  72% {
+    opacity: 1;
+    transform: scale(1.14);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.iv-wizard-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 16px;
+}
+
+.iv-wizard-actions.iv-actions-center {
+  justify-content: center;
+}
+
+.iv-primary-pill {
+  min-width: 140px;
+  padding: 10px 28px;
+  border-radius: 999px;
+  justify-content: center;
+}
+
+.iv-doc-preview-box {
+  margin-top: 12px;
+  padding: 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-color);
+  background: #0a0704;
+  text-align: center;
+}
+
+.iv-doc-preview-box img {
+  max-width: 100%;
+  max-height: 260px;
+  object-fit: contain;
+  border-radius: 6px;
+}
+
+.iv-logs-list {
+  margin-top: 12px;
+  max-height: 150px;
+  overflow-y: auto;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  padding: 8px 10px;
+  background: rgba(0, 0, 0, 0.22);
+  font-size: 0.73rem;
+  color: var(--text-secondary);
+}
+
+.iv-log-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 4px 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+}
+
+.iv-log-row:last-child {
+  border-bottom: none;
+}
+
+.iv-admin-review-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.iv-admin-list-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8rem;
+}
+
+.iv-admin-list-table th,
+.iv-admin-list-table td {
+  padding: 9px 10px;
+  text-align: left;
+  border-bottom: 1px solid var(--border-color);
+}
+
+.iv-admin-list-table th {
+  color: var(--text-muted);
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+html.performance-mode .iv-modal-overlay {
+  backdrop-filter: none;
+}
+
+@media (max-width: 640px) {
+  .iv-id-type-grid,
+  .iv-summary-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .iv-modal-body {
+    padding: 4px 16px 18px;
+  }
+
+  .iv-stage-stepper {
+    gap: 4px;
+    flex-wrap: nowrap;
+  }
+
+  .iv-step-line {
+    flex: 1 1 6px;
+    min-width: 6px;
+    max-width: 14px;
+    width: auto;
+  }
+
+  .iv-stage-tab {
+    font-size: 11px;
+    gap: 4px;
+    padding: 2px 1px;
+  }
+
+  .iv-stage-num {
+    width: 18px;
+    height: 18px;
+    font-size: 9.5px;
+  }
+
+  .iv-cam-top-overlay {
+    top: 4px;
+  }
+
+  .iv-cam-top-overlay .iv-camera-guidance {
+    font-size: 0.7rem;
+    padding: 2px 9px;
+  }
+
+  .iv-cam-top-overlay .iv-camera-subhint {
+    font-size: 0.59rem;
+  }
+
+  .iv-camera-layout {
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .iv-camera-frame {
+    width: 100%;
+    max-width: 100%;
+  }
+
+  .iv-pose-steps-vert {
+    flex-direction: row;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 10px 14px;
+    width: 100%;
+  }
+
+  .iv-wizard-actions {
+    justify-content: stretch;
+  }
+
+  .iv-wizard-actions > button {
+    flex: 1 1 auto;
+  }
+}
+

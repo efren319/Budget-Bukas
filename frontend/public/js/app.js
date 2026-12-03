@@ -43,6 +43,15 @@ function applyUserToUI(currentUser, isInitial = false) {
       nameEl.style.display = '';
       if (isInitial) nameEl.classList.add('content-fade-in');
     }
+    const topbarIvBadge = document.getElementById('topbar-iv-badge');
+    const settingsIvBadge = document.getElementById('settings-iv-badge');
+    if (currentUser.id) {
+      if (topbarIvBadge) topbarIvBadge.dataset.ivUserId = String(currentUser.id);
+      if (settingsIvBadge) settingsIvBadge.dataset.ivUserId = String(currentUser.id);
+      if (window.PondoSyncIdentityVerification?.hydrateBadges) {
+        window.PondoSyncIdentityVerification.hydrateBadges();
+      }
+    }
     if (roleEl) {
       roleEl.textContent = currentUser.role || 'Member';
       roleEl.style.display = '';
@@ -464,6 +473,9 @@ function initAvatarProfile() {
     
     if (settingsPanel) settingsPanel.classList.remove('panel-hidden');
     if (backdrop) backdrop.classList.add('active');
+    if (window.PondoSyncIdentityVerification?.refreshOwnStatus) {
+      window.PondoSyncIdentityVerification.refreshOwnStatus();
+    }
     
     // Prevent body scroll
     document.body.style.overflow = 'hidden';
@@ -500,8 +512,9 @@ function initAvatarProfile() {
   document.addEventListener('click', (e) => {
     const lightbox = document.getElementById('avatar-lightbox');
     const isLightboxClick = lightbox && lightbox.contains(e.target);
+    const isIvModalClick = window.PondoSyncIdentityVerification?.isModalTarget?.(e.target);
     
-    if (settingsPanel && !settingsPanel.contains(e.target) && !avatar.contains(e.target) && !isLightboxClick) {
+    if (settingsPanel && !settingsPanel.contains(e.target) && !avatar.contains(e.target) && !isLightboxClick && !isIvModalClick) {
       closeSettings();
     }
   });

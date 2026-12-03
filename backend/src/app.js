@@ -49,6 +49,15 @@ app.use('/api/receipts', require('./routes/receiptRoutes'));
 app.use('/api/chatbot', require('./routes/chatbotRoutes'));
 app.use('/api/reports', require('./routes/reportRoutes'));
 
+// [OPTIONAL MODULE: Identity Verification — remove this block to detach backend routes]
+if (String(process.env.IDENTITY_VERIFICATION_ENABLED ?? 'true').trim().toLowerCase() !== 'false') {
+  app.use('/api/identity-verification', require('./modules/identityVerification/routes/identityVerificationRoutes'));
+} else {
+  app.get('/api/identity-verification/config', (req, res) => {
+    res.json({ success: true, enabled: false });
+  });
+}
+
 // Serve dashboard for SPA routes
 app.get('/dashboard', (req, res) => {
   res.sendFile(path.join(__dirname, '../../frontend/public/dashboard.html'));

@@ -501,6 +501,7 @@ function renderMembers(members) {
             ${avatarHtml}
           </div>
           ${newDotHtml}
+          <span class="iv-badge-slot iv-badge-slot-pfp" data-iv-user-id="${memberId}" data-iv-compact="true"></span>
         </div>
         <div class="member-info">
           <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px;">
@@ -514,6 +515,9 @@ function renderMembers(members) {
   }).join('');
 
   if (typeof lucide !== 'undefined') lucide.createIcons();
+  if (window.PondoSyncIdentityVerification?.hydrateBadges) {
+    window.PondoSyncIdentityVerification.hydrateBadges(container);
+  }
   requestSyncMemberListHeight();
 }
 
