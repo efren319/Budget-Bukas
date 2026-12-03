@@ -372,7 +372,7 @@ async function buildMockIdCard({ header, lines, faceBuffer = null }) {
     });
     test('Same person multi-angle faces match ID photograph and set status=verified', matchFaceRes.status === 200 && matchFaceRes.body.data.faceMatched === true && matchFaceRes.body.data.comparison.anglesEvaluated === 2 && matchFaceRes.body.data.status === 'verified', matchFaceRes.body?.message);
 
-    console.log('\nTest 4: RBAC, Privacy Enforcement, Access Logging & Removal');
+    console.log('\nTest 4: RBAC, Read-Only Admin Inspection, Privacy Enforcement & Removal');
     const unauthBadges = await reqJson('GET', '/api/identity-verification/badges');
     test('Unauthenticated GET /badges blocked (401)', unauthBadges.status === 401);
 
@@ -383,11 +383,42 @@ async function buildMockIdCard({ header, lines, faceBuffer = null }) {
     const mariaAdminAccess = await reqJson('GET', `/api/identity-verification/admin/users/${u1.insertId}`, { token: mariaToken });
     test('Regular viewer blocked from inspecting another user details (403)', mariaAdminAccess.status === 403);
 
-    const mariaDocAccess = await reqJson('GET', `/api/identity-verification/admin/users/${u1.insertId}/document`, { token: mariaToken });
-    test('Regular viewer blocked from downloading uploaded ID document (403)', mariaDocAccess.status === 403);
+    // Removed admin editor/document/review endpoints return 404
+    const [removedList, removedDoc, removedReviewName, removedRevoke, removedReqReview] = await Promise.all([
+      reqJson('GET', '/api/identity-verification/admin/list', { token: adminToken }),
+      reqJson('GET', `/api/identity-verification/admin/users/${u1.insertId}/document`, { token: adminToken }),
+      reqJson('POST', `/api/identity-verification/admin/users/${u1.insertId}/review-name`, { token: adminToken, body: { decision: 'approve' } }),
+      reqJson('POST', `/api/identity-verification/admin/users/${u1.insertId}/revoke`, { token: adminToken }),
+      reqJson('POST', '/api/identity-verification/id/request-review', { token: juanToken }),
+    ]);
+    test(
+      'Removed admin status-editor, review, list, and document endpoints return 404',
+      removedList.status === 404 &&
+      removedDoc.status === 404 &&
+      removedReviewName.status === 404 &&
+      removedRevoke.status === 404 &&
+      removedReqReview.status === 404
+    );
 
     const adminInspect = await reqJson('GET', `/api/identity-verification/admin/users/${u1.insertId}`, { token: adminToken });
-    test('Authorized admin can inspect full verification details and audit log is written', adminInspect.status === 200 && adminInspect.body.data.verification.extractedName === 'JUAN SANTOS DELA CRUZ' && adminInspect.body.data.accessLogs.some((l) => l.action === 'ADMIN_VIEWED_DETAILS'));
+    const adminVerif = adminInspect.body?.data?.verification;
+    test(
+      'Authorized admin sees read-only Verification Summary matching owner fields (no accessLogs)',
+      adminInspect.status === 200 &&
+      adminVerif?.extractedName === 'JUAN SANTOS DELA CRUZ' &&
+      adminVerif?.dateOfBirth === '2002-10-14' &&
+      adminVerif?.maskedIdNumber === '****-****-****-3456' &&
+      adminInspect.body.data.accessLogs === undefined
+    );
+
+    // Verify simplified schema: legacy editor columns and audit logs table removed
+    const [schemaCols] = await pool.query(
+      "SELECT column_name FROM information_schema.columns WHERE table_name = 'identity_verifications' AND column_name IN ('reviewed_by', 'review_note', 'revoked_by', 'revoked_at')"
+    );
+    const [logsTable] = await pool.query(
+      "SELECT table_name FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = 'identity_verification_logs'"
+    );
+    test('Database schema removed unused admin-editor columns and logs table', schemaCols.length === 0 && logsTable.length === 0);
 
     // Verify encrypted DB storage does not leak plaintext
     const [rawDbRows] = await pool.query('SELECT extracted_name_enc, date_of_birth_enc, address_enc FROM identity_verifications WHERE user_id = ?', [u1.insertId]);
@@ -457,7 +488,6 @@ async function buildMockIdCard({ header, lines, faceBuffer = null }) {
     // Cleanup temporary synthetic test users (cascades to identity_verifications/documents/face_results)
     if (tempUserIds.length > 0) {
       const ph = tempUserIds.map(() => '?').join(', ');
-      await pool.query(`DELETE FROM identity_verification_logs WHERE target_user_id IN (${ph}) OR actor_user_id IN (${ph})`, [...tempUserIds, ...tempUserIds]).catch(() => {});
       await pool.query(`DELETE FROM users WHERE id IN (${ph})`, tempUserIds).catch(() => {});
     }
     if (server) {

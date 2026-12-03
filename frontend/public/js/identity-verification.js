@@ -38,7 +38,6 @@
   let yawSamples = [];
   let heightSamples = [];
   let poseFrames = { center: null, closer: null, farther: null, left: null, right: null };
-  let activeAdminDocObjectUrl = null;
 
   function esc(str) {
     return String(str ?? '')
@@ -281,7 +280,7 @@
         `)}
       </div>
 
-      <!-- Verification Details / Admin Inspection Modal -->
+      <!-- Verification Details Modal -->
       <div class="modal-overlay iv-modal-overlay" id="iv-details-modal" role="dialog" aria-modal="true" aria-labelledby="iv-details-title">
         ${renderGlassCardModalShell(`
           <div class="iv-modal-header">
@@ -316,17 +315,6 @@
           </div>
         `, 'iv-modal-narrow')}
       </div>
-
-      <!-- Admin Verification Reviews Modal -->
-      <div class="modal-overlay iv-modal-overlay" id="iv-admin-modal" role="dialog" aria-modal="true" aria-labelledby="iv-admin-title">
-        ${renderGlassCardModalShell(`
-          <div class="iv-modal-header">
-            <h3 id="iv-admin-title"><i data-lucide="user-check"></i> Identity Verification Records</h3>
-            <button type="button" class="iv-modal-close" id="iv-admin-close" aria-label="Close"><i data-lucide="x"></i></button>
-          </div>
-          <div class="iv-modal-body" id="iv-admin-body"></div>
-        `)}
-      </div>
     `;
     document.body.appendChild(host);
     host.addEventListener('click', (e) => e.stopPropagation());
@@ -344,11 +332,8 @@
     document.getElementById('iv-remove-close')?.addEventListener('click', closeRemoveConfirmModal);
     document.getElementById('iv-remove-cancel')?.addEventListener('click', closeRemoveConfirmModal);
     document.getElementById('iv-remove-confirm')?.addEventListener('click', executeRemoveOwnVerification);
-    document.getElementById('iv-admin-close')?.addEventListener('click', () => {
-      document.getElementById('iv-admin-modal')?.classList.remove('active');
-    });
 
-    ['iv-wizard-modal', 'iv-details-modal', 'iv-remove-modal', 'iv-admin-modal'].forEach((id) => {
+    ['iv-wizard-modal', 'iv-details-modal', 'iv-remove-modal'].forEach((id) => {
       const overlay = document.getElementById(id);
       overlay?.addEventListener('click', (e) => {
         if (e.target !== overlay) return;
@@ -364,7 +349,7 @@
     if (isBusy || activeStep === 4 || activeStep === 5) return false;
     if (targetStep === activeStep || targetStep > maxReachedStep) return false;
     if (targetStep === 3) {
-      return ownStatus?.nameMatchResult === 'matched' || ownStatus?.nameMatchResult === 'admin_approved';
+      return ownStatus?.nameMatchResult === 'matched';
     }
     return true;
   }
@@ -668,7 +653,7 @@
           </div>
         `;
       } else {
-        const matched = st.nameMatchResult === 'matched' || st.nameMatchResult === 'admin_approved';
+        const matched = st.nameMatchResult === 'matched';
         const mismatchAlert = !matched
           ? `<div class="iv-settings-alert" style="border-color:rgba(255,59,92,0.4); background:rgba(255,59,92,0.1);"><strong>Name mismatch</strong> — ${esc(st.nameMatchReason || 'Click step 1 above to upload a matching ID.')}</div>`
           : '';
@@ -1458,12 +1443,8 @@
     }
   }
 
-  // ---- Details Modal (Owner / Admin / Public Badge Views) ----
+  // ---- Details Modal (Owner / Read-Only Admin / Public Badge Views) ----
   function closeDetailsModal() {
-    if (activeAdminDocObjectUrl) {
-      URL.revokeObjectURL(activeAdminDocObjectUrl);
-      activeAdminDocObjectUrl = null;
-    }
     document.getElementById('iv-details-modal')?.classList.remove('active');
   }
 
@@ -1473,11 +1454,6 @@
     const body = document.getElementById('iv-details-body');
     const titleEl = document.getElementById('iv-details-title');
     if (!modal || !body) return;
-
-    if (activeAdminDocObjectUrl) {
-      URL.revokeObjectURL(activeAdminDocObjectUrl);
-      activeAdminDocObjectUrl = null;
-    }
 
     body.innerHTML = `<div style="text-align:center; padding: 28px; color:var(--text-secondary);">Loading verification details...</div>`;
     modal.classList.add('active');
@@ -1498,7 +1474,7 @@
           <div class="iv-summary-item full">
             <span class="iv-summary-label">Privacy Notice</span>
             <span class="iv-summary-val" style="font-size:0.8rem; color:var(--text-secondary);">
-              Private identity details (ID type, extracted name, birth date, address, and ID images) are restricted to the account owner and authorized administrators.
+              Private identity details (ID type, extracted name, birth date, and address) are restricted to the account owner and authorized administrators.
             </span>
           </div>
         </div>
@@ -1519,13 +1495,12 @@
         if (!data) throw new Error('Unable to load your verification details.');
         renderDetailedSummaryInto(body, { verification: data, isAdminMode: false });
       } else if (mode === 'admin') {
-        if (titleEl) titleEl.innerHTML = `<i data-lucide="shield"></i> Admin Verification Inspection`;
+        if (titleEl) titleEl.innerHTML = `<i data-lucide="badge-check"></i> Verification Summary`;
         const res = await apiGet(`/identity-verification/admin/users/${userId}`);
         if (!res || !res.success) throw new Error(res?.message || 'Unable to load user verification.');
         renderDetailedSummaryInto(body, {
           user: res.data.user,
           verification: res.data.verification,
-          accessLogs: res.data.accessLogs || [],
           isAdminMode: true,
         });
       }
@@ -1539,7 +1514,7 @@
     if (typeof lucide !== 'undefined') lucide.createIcons();
   }
 
-  function renderDetailedSummaryInto(body, { user = null, verification: v, accessLogs = [], isAdminMode }) {
+  function renderDetailedSummaryInto(body, { user = null, verification: v, isAdminMode }) {
     const meta = getStatusMeta(v.status);
     const faceComp = v.faceComparison || {};
     const faceLabel = v.faceMatchResult
@@ -1548,24 +1523,6 @@
 
     const userHeaderHtml = isAdminMode && user
       ? `<div style="margin-bottom:12px; font-size:0.84rem; color:var(--text-secondary);">Account: <strong style="color:var(--text-primary);">${esc(user.name)}</strong> (${esc(user.email)} · ${esc(user.role)})</div>`
-      : '';
-
-    const canRevoke = isAdminMode && v.status === 'verified';
-
-    const logsHtml = isAdminMode && accessLogs.length > 0
-      ? `
-        <div style="margin-top:12px;">
-          <div style="font-size:0.74rem; font-weight:600; color:var(--gold-light); margin-bottom:4px;">Recent Access &amp; Verification Audit Logs</div>
-          <div class="iv-logs-list">
-            ${accessLogs.map((l) => `
-              <div class="iv-log-row">
-                <span><strong>${esc(l.action)}</strong> (${esc(l.actor_role || 'system')} #${esc(l.actor_user_id ?? '—')})</span>
-                <span>${esc(formatDisplayDateTime(l.created_at))}</span>
-              </div>
-            `).join('')}
-          </div>
-        </div>
-      `
       : '';
 
     body.innerHTML = `
@@ -1609,23 +1566,9 @@
         </div>
       </div>
 
-      ${isAdminMode && v.hasDocument ? `
-        <div style="margin-bottom:10px;">
-          <button type="button" class="btn btn-sm btn-secondary" id="iv-admin-view-doc">
-            <i data-lucide="eye"></i> View Uploaded ID Image (Logged)
-          </button>
-          <div class="iv-doc-preview-box hidden" id="iv-admin-doc-box"></div>
-        </div>
-      ` : ''}
-
-      ${logsHtml}
-
       <p class="iv-disclaimer-note">${esc(config.disclaimer)}</p>
 
       <div class="iv-wizard-actions">
-        ${canRevoke ? `
-          <button type="button" class="btn btn-outline-danger" id="iv-admin-revoke-btn"><i data-lucide="shield-off"></i> Revoke Verification</button>
-        ` : ''}
         ${!isAdminMode && v.status === 'verified' ? `
           <button type="button" class="btn btn-outline-danger" id="iv-owner-remove-btn"><i data-lucide="trash-2"></i> Remove Verification</button>
         ` : ''}
@@ -1638,36 +1581,6 @@
       closeDetailsModal();
       openRemoveConfirmModal();
     });
-
-    if (isAdminMode && user) {
-      body.querySelector('#iv-admin-view-doc')?.addEventListener('click', async () => {
-        const box = body.querySelector('#iv-admin-doc-box');
-        if (!box) return;
-        box.classList.remove('hidden');
-        box.textContent = 'Decrypting document...';
-        try {
-          const dl = await apiDownloadBlob(`/identity-verification/admin/users/${user.id}/document`);
-          if (!dl) return;
-          if (activeAdminDocObjectUrl) URL.revokeObjectURL(activeAdminDocObjectUrl);
-          activeAdminDocObjectUrl = URL.createObjectURL(dl.blob);
-          box.innerHTML = `<img src="${activeAdminDocObjectUrl}" alt="Submitted ID Document">`;
-        } catch (err) {
-          box.textContent = err.message || 'Unable to load document.';
-        }
-      });
-
-      body.querySelector('#iv-admin-revoke-btn')?.addEventListener('click', async () => {
-        if (!confirm(`Revoke identity verification for ${user.name}? Their uploaded ID image and sensitive data will be deleted.`)) return;
-        try {
-          await apiPost(`/identity-verification/admin/users/${user.id}/revoke`, { note: 'Revoked by administrator' });
-          showToast('Verification revoked and sensitive documents purged.');
-          await refreshBadges();
-          openDetailsModal({ mode: 'admin', userId: user.id });
-        } catch (err) {
-          showToast(err.message || 'Revocation failed.', 'error');
-        }
-      });
-    }
   }
 
   // ---- Remove Own Verification ----
@@ -1699,81 +1612,6 @@
     }
   }
 
-  // ---- Admin Verification Reviews Modal ----
-  function injectAdminReviewsButton() {
-    if (!config.enabled || typeof isAdmin !== 'function' || !isAdmin()) return;
-    const container = document.querySelector('#page-admin .admin-actions-left');
-    if (!container || document.getElementById('iv-admin-reviews-btn')) return;
-
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.id = 'iv-admin-reviews-btn';
-    btn.className = 'btn btn-secondary iv-admin-review-btn';
-    btn.style.height = '42px';
-    btn.innerHTML = `<i data-lucide="shield-check"></i><span>ID Verifications</span>`;
-    btn.addEventListener('click', openAdminReviewsModal);
-    container.appendChild(btn);
-    if (typeof lucide !== 'undefined') lucide.createIcons();
-  }
-
-  async function openAdminReviewsModal() {
-    ensureModalsMounted();
-    const modal = document.getElementById('iv-admin-modal');
-    const body = document.getElementById('iv-admin-body');
-    if (!modal || !body) return;
-
-    body.innerHTML = `<div style="text-align:center; padding: 28px; color:var(--text-secondary);">Loading verification records...</div>`;
-    modal.classList.add('active');
-
-    try {
-      const res = await apiGet('/identity-verification/admin/list');
-      const rows = res?.data || [];
-      if (rows.length === 0) {
-        body.innerHTML = `<div class="empty-state" style="padding: 30px;">No users have submitted identity verification yet.</div>`;
-        return;
-      }
-
-      body.innerHTML = `
-        <div style="overflow-x:auto;">
-          <table class="iv-admin-list-table">
-            <thead>
-              <tr>
-                <th>Member</th>
-                <th>Status</th>
-                <th>Name Check</th>
-                <th>Updated</th>
-                <th>Action</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${rows.map((r) => {
-                const meta = getStatusMeta(r.status);
-                return `
-                  <tr>
-                    <td><strong>${esc(r.userName)}</strong><br><span style="font-size:0.72rem; color:var(--text-muted);">${esc(r.userEmail)}</span></td>
-                    <td><span class="iv-status-pill ${meta.cls}">${esc(meta.label)}</span></td>
-                    <td>${esc(r.nameMatchResult || '—')}</td>
-                    <td>${esc(formatDisplayDate(r.updatedAt))}</td>
-                    <td><button type="button" class="btn btn-sm btn-secondary" data-iv-inspect="${esc(r.userId)}">Inspect</button></td>
-                  </tr>
-                `;
-              }).join('')}
-            </tbody>
-          </table>
-        </div>
-      `;
-
-      body.querySelectorAll('[data-iv-inspect]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          modal.classList.remove('active');
-          openDetailsModal({ mode: 'admin', userId: Number(btn.dataset.ivInspect) });
-        });
-      });
-    } catch (err) {
-      body.innerHTML = `<div class="iv-settings-alert">${esc(err.message || 'Failed to load verification list.')}</div>`;
-    }
-  }
-
   // ---- Global Event Delegation & Bootstrap ----
   async function init() {
     if (initialized) return;
@@ -1792,7 +1630,6 @@
       handleBadgeClick(badgeBtn.dataset.ivOpenUser);
     });
 
-    injectAdminReviewsButton();
     await Promise.all([refreshBadges(), refreshOwnStatus()]);
     if (ownStatus && ownStatus.status !== 'verified' && ownStatus.hasDocument) {
       await discardIncompleteVerification();

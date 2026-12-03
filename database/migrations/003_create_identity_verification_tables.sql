@@ -10,16 +10,7 @@ CREATE TABLE IF NOT EXISTS identity_verifications (
   id SERIAL PRIMARY KEY,
   user_id INT NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
   verification_status VARCHAR(32) NOT NULL DEFAULT 'not_verified'
-    CHECK (verification_status IN (
-      'not_verified',
-      'id_processing',
-      'id_name_matched',
-      'face_verification_pending',
-      'verified',
-      'rejected',
-      'requires_retry',
-      'revoked'
-    )),
+    CHECK (verification_status IN ('not_verified', 'verified')),
   id_type VARCHAR(50) DEFAULT NULL,
   extracted_name_enc TEXT DEFAULT NULL,
   date_of_birth_enc TEXT DEFAULT NULL,
@@ -33,10 +24,6 @@ CREATE TABLE IF NOT EXISTS identity_verifications (
   name_match_reason TEXT DEFAULT NULL,
   face_match_result VARCHAR(32) DEFAULT NULL,
   verification_date TIMESTAMP DEFAULT NULL,
-  reviewed_by INT REFERENCES users(id) ON DELETE SET NULL,
-  review_note TEXT DEFAULT NULL,
-  revoked_by INT REFERENCES users(id) ON DELETE SET NULL,
-  revoked_at TIMESTAMP DEFAULT NULL,
   consent_given_at TIMESTAMP DEFAULT NULL,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
@@ -71,20 +58,6 @@ CREATE TABLE IF NOT EXISTS face_verification_results (
 );
 
 CREATE INDEX IF NOT EXISTS idx_iv_face_verification_id ON face_verification_results (verification_id);
-
-CREATE TABLE IF NOT EXISTS identity_verification_logs (
-  id SERIAL PRIMARY KEY,
-  verification_id INT REFERENCES identity_verifications(id) ON DELETE SET NULL,
-  target_user_id INT,
-  actor_user_id INT,
-  actor_role VARCHAR(20),
-  action VARCHAR(64) NOT NULL,
-  metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
-  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-);
-
-CREATE INDEX IF NOT EXISTS idx_iv_logs_target_user ON identity_verification_logs (target_user_id);
-CREATE INDEX IF NOT EXISTS idx_iv_logs_created_at ON identity_verification_logs (created_at DESC);
 
 DROP TRIGGER IF EXISTS trg_identity_verifications_updated_at ON identity_verifications;
 CREATE TRIGGER trg_identity_verifications_updated_at

@@ -68,7 +68,6 @@ router.post(
   controller.handleMulterSingle(controller.uploadIdMiddleware, 'idImage'),
   controller.uploadAndScanId
 );
-router.post('/id/request-review', auth, controller.requirePersistedUser, controller.requestNameReview);
 router.post(
   '/face/inspect',
   auth,
@@ -88,11 +87,7 @@ router.post(
 );
 router.delete('/me', auth, controller.requirePersistedUser, controller.removeMyVerification);
 
-// Authorized administrator inspection, name-review, and revocation endpoints
-router.get('/admin/list', auth, adminOnly, controller.adminListVerifications);
+// Authorized administrator read-only verification inspection endpoint
 router.get('/admin/users/:userId', auth, adminOnly, controller.adminGetUserDetails);
-router.get('/admin/users/:userId/document', auth, adminOnly, controller.adminGetUserDocument);
-router.post('/admin/users/:userId/review-name', auth, adminOnly, controller.adminReviewName);
-router.post('/admin/users/:userId/revoke', auth, adminOnly, controller.adminRevoke);
 
 module.exports = router;

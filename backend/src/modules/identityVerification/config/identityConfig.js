@@ -15,13 +15,7 @@ function isIdentityVerificationEnabled() {
 
 const VERIFICATION_STATUSES = Object.freeze({
   NOT_VERIFIED: 'not_verified',
-  ID_PROCESSING: 'id_processing',
-  ID_NAME_MATCHED: 'id_name_matched',
-  FACE_VERIFICATION_PENDING: 'face_verification_pending',
   VERIFIED: 'verified',
-  REJECTED: 'rejected',
-  REQUIRES_RETRY: 'requires_retry',
-  REVOKED: 'revoked',
 });
 
 const SUPPORTED_IDS = Object.freeze([
@@ -43,7 +37,7 @@ const DISCLAIMER_TEXT =
   'Identity verification uses information extracted from the submitted ID and facial comparison. These checks do not independently establish the authenticity of a government-issued ID.';
 
 const PRIVACY_NOTICE =
-  'Your submitted ID image and extracted personal details are encrypted at rest, accessible only to you and authorized administrators (with access logged), and never shared with other members. Live camera captures are evaluated in memory and discarded immediately after matching. You can remove your verification and delete uploaded documents at any time.';
+  'Your submitted ID details are encrypted at rest, viewable in read-only summary form only by you and authorized administrators, and never shared with other members. Live camera captures are evaluated in memory and discarded immediately after matching. You can remove your verification and delete uploaded documents at any time.';
 
 module.exports = {
   isIdentityVerificationEnabled,

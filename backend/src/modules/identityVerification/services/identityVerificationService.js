@@ -101,7 +101,7 @@ if (typeof pool.on === 'function' && !pool.__ivErrBound) {
 }
 
 /**
- * Idempotently ensure optional identity verification tables exist when module is enabled.
+ * Idempotently ensure optional identity verification tables exist and strip legacy admin-editor schema.
  * Does NOT alter any existing PondoSync financial or users tables.
  */
 async function ensureIdentityVerificationSchema() {
@@ -114,16 +114,7 @@ async function ensureIdentityVerificationSchema() {
         id SERIAL PRIMARY KEY,
         user_id INT NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
         verification_status VARCHAR(32) NOT NULL DEFAULT 'not_verified'
-          CHECK (verification_status IN (
-            'not_verified',
-            'id_processing',
-            'id_name_matched',
-            'face_verification_pending',
-            'verified',
-            'rejected',
-            'requires_retry',
-            'revoked'
-          )),
+          CHECK (verification_status IN ('not_verified', 'verified')),
         id_type VARCHAR(50) DEFAULT NULL,
         extracted_name_enc TEXT DEFAULT NULL,
         date_of_birth_enc TEXT DEFAULT NULL,
@@ -137,10 +128,6 @@ async function ensureIdentityVerificationSchema() {
         name_match_reason TEXT DEFAULT NULL,
         face_match_result VARCHAR(32) DEFAULT NULL,
         verification_date TIMESTAMP DEFAULT NULL,
-        reviewed_by INT REFERENCES users(id) ON DELETE SET NULL,
-        review_note TEXT DEFAULT NULL,
-        revoked_by INT REFERENCES users(id) ON DELETE SET NULL,
-        revoked_at TIMESTAMP DEFAULT NULL,
         consent_given_at TIMESTAMP DEFAULT NULL,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
         updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
@@ -178,20 +165,39 @@ async function ensureIdentityVerificationSchema() {
     `);
     await pool.query('CREATE INDEX IF NOT EXISTS idx_iv_face_verification_id ON face_verification_results (verification_id)');
 
-    await pool.query(`
-      CREATE TABLE IF NOT EXISTS identity_verification_logs (
-        id SERIAL PRIMARY KEY,
-        verification_id INT REFERENCES identity_verifications(id) ON DELETE SET NULL,
-        target_user_id INT,
-        actor_user_id INT,
-        actor_role VARCHAR(20),
-        action VARCHAR(64) NOT NULL,
-        metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-      )
+    // Upgrade existing installations cleanly: remove legacy admin-review/revocation columns and logs table
+    const [legacyMeta] = await pool.query(`
+      SELECT
+        EXISTS (
+          SELECT 1 FROM information_schema.columns
+          WHERE table_schema = current_schema()
+            AND table_name = 'identity_verifications'
+            AND column_name IN ('reviewed_by', 'review_note', 'revoked_by', 'revoked_at')
+        ) AS has_legacy_cols,
+        EXISTS (
+          SELECT 1 FROM information_schema.tables
+          WHERE table_schema = current_schema()
+            AND table_name = 'identity_verification_logs'
+        ) AS has_logs_table,
+        EXISTS (
+          SELECT 1 FROM pg_constraint
+          WHERE conrelid = 'identity_verifications'::regclass
+            AND conname = 'identity_verifications_verification_status_check'
+            AND pg_get_constraintdef(oid) LIKE '%revoked%'
+        ) AS has_legacy_status_check
     `);
-    await pool.query('CREATE INDEX IF NOT EXISTS idx_iv_logs_target_user ON identity_verification_logs (target_user_id)');
-    await pool.query('CREATE INDEX IF NOT EXISTS idx_iv_logs_created_at ON identity_verification_logs (created_at DESC)');
+    const meta = legacyMeta?.[0];
+    if (meta?.has_legacy_status_check) {
+      await pool.query("UPDATE identity_verifications SET verification_status = 'not_verified' WHERE verification_status <> 'verified'");
+      await pool.query('ALTER TABLE identity_verifications DROP CONSTRAINT IF EXISTS identity_verifications_verification_status_check');
+      await pool.query("ALTER TABLE identity_verifications ADD CONSTRAINT identity_verifications_verification_status_check CHECK (verification_status IN ('not_verified', 'verified'))");
+    }
+    if (meta?.has_legacy_cols) {
+      await pool.query('ALTER TABLE identity_verifications DROP COLUMN IF EXISTS reviewed_by, DROP COLUMN IF EXISTS review_note, DROP COLUMN IF EXISTS revoked_by, DROP COLUMN IF EXISTS revoked_at');
+    }
+    if (meta?.has_logs_table) {
+      await pool.query('DROP TABLE IF EXISTS identity_verification_logs CASCADE');
+    }
   })().catch((err) => {
     schemaReadyPromise = null;
     console.warn('[IdentityVerification] Schema check note:', err.message);
@@ -218,25 +224,6 @@ function hasValidImageMagicBytes(buffer) {
     return 'image/webp';
   }
   return false;
-}
-
-async function logVerificationEvent({
-  verificationId = null,
-  targetUserId = null,
-  actorUserId = null,
-  actorRole = null,
-  action,
-  metadata = {},
-}) {
-  try {
-    await pool.query(
-      `INSERT INTO identity_verification_logs (verification_id, target_user_id, actor_user_id, actor_role, action, metadata)
-       VALUES (?, ?, ?, ?, ?, ?::jsonb)`,
-      [verificationId, targetUserId, actorUserId, actorRole, action, JSON.stringify(metadata || {})]
-    );
-  } catch (err) {
-    console.warn('[IdentityVerification] Log write skipped:', err.message);
-  }
 }
 
 function normalizeBinaryStatus(rawStatus) {
@@ -267,8 +254,6 @@ function formatVerificationSummary(row, latestFace = null, hasDocument = false) 
       faceMatchResult: null,
       faceComparison: null,
       verificationDate: null,
-      revokedAt: null,
-      reviewNote: null,
       hasDocument: false,
       disclaimer: DISCLAIMER_TEXT,
       privacyNotice: PRIVACY_NOTICE,
@@ -303,8 +288,6 @@ function formatVerificationSummary(row, latestFace = null, hasDocument = false) 
         }
       : null,
     verificationDate: row.verification_date || null,
-    revokedAt: row.revoked_at || null,
-    reviewNote: row.review_note || null,
     hasDocument: Boolean(hasDocument),
     disclaimer: DISCLAIMER_TEXT,
     privacyNotice: PRIVACY_NOTICE,
@@ -507,10 +490,6 @@ async function processIdUpload({ userId, accountName, idType, fileBuffer, mimeTy
              name_match_reason = ?,
              face_match_result = NULL,
              verification_date = NULL,
-             reviewed_by = NULL,
-             review_note = NULL,
-             revoked_by = NULL,
-             revoked_at = NULL,
              consent_given_at = NOW()
          WHERE id = ?`,
         [
@@ -578,60 +557,12 @@ async function processIdUpload({ userId, accountName, idType, fileBuffer, mimeTy
     ensureModelsLoaded().catch(() => {});
   }
 
-  await logVerificationEvent({
-    verificationId,
-    targetUserId: userId,
-    actorUserId: userId,
-    actorRole: 'owner',
-    action: 'OCR_PROCESSED',
-    metadata: {
-      idType: adapter.idType,
-      nameMatchStatus,
-      nameMatchScore: nameMatch.score,
-      detectedFields: diagnostics.detectedFields,
-    },
-  });
-
   const summary = await getVerificationDetailsForUser(userId);
   return {
     ...summary,
     nameMatched: nameMatch.matched,
     canProceedToFace: nameMatch.matched,
   };
-}
-
-/**
- * Optional fallback when extracted OCR name differs slightly from account name:
- * allows owner to submit for admin review instead of automatic acceptance.
- */
-async function requestNameMismatchReview({ userId, note = '' }) {
-  await ensureIdentityVerificationSchema();
-  const [rows] = await pool.query(
-    'SELECT id, name_match_result FROM identity_verifications WHERE user_id = ? LIMIT 1',
-    [userId]
-  );
-  if (!rows.length || rows[0].name_match_result !== 'mismatch') {
-    const err = new Error('No name mismatch record is available for review.');
-    err.status = 400;
-    throw err;
-  }
-  const cleanNote = String(note || '').trim().slice(0, 300) || null;
-  await pool.query(
-    `UPDATE identity_verifications
-     SET name_match_result = 'pending_review',
-         verification_status = 'not_verified',
-         review_note = ?
-     WHERE id = ?`,
-    [cleanNote, rows[0].id]
-  );
-  await logVerificationEvent({
-    verificationId: rows[0].id,
-    targetUserId: userId,
-    actorUserId: userId,
-    actorRole: 'owner',
-    action: 'USER_REQUESTED_NAME_REVIEW',
-  });
-  return getVerificationDetailsForUser(userId);
 }
 
 /**
@@ -664,9 +595,8 @@ async function verifyLiveFace({ userId, liveImageBuffer = null, liveImageBuffers
   }
 
   const verif = verifRows[0];
-  const allowedNameStates = new Set(['matched', 'admin_approved']);
-  if (!allowedNameStates.has(verif.name_match_result)) {
-    const err = new Error('ID name matching must pass (or be approved by an admin) before face verification.');
+  if (verif.name_match_result !== 'matched') {
+    const err = new Error('ID name matching must pass before face verification.');
     err.status = 400;
     throw err;
   }
@@ -732,24 +662,10 @@ async function verifyLiveFace({ userId, liveImageBuffer = null, liveImageBuffers
       `UPDATE identity_verifications
        SET verification_status = 'verified',
            face_match_result = 'matched',
-           verification_date = NOW(),
-           revoked_by = NULL,
-           revoked_at = NULL
+           verification_date = NOW()
        WHERE id = ?`,
       [verif.id]
     );
-    await logVerificationEvent({
-      verificationId: verif.id,
-      targetUserId: userId,
-      actorUserId: userId,
-      actorRole: 'owner',
-      action: 'VERIFIED',
-      metadata: {
-        distance: comparison.distance,
-        similarityScore: comparison.similarityScore,
-        thresholdUsed: comparison.thresholdUsed,
-      },
-    });
   } else {
     const faceStatus = comparison.comparisonResult === 'rejected' ? 'rejected_capture' : 'failed';
     await pool.query(
@@ -759,18 +675,6 @@ async function verifyLiveFace({ userId, liveImageBuffer = null, liveImageBuffers
        WHERE id = ?`,
       [faceStatus, verif.id]
     );
-    await logVerificationEvent({
-      verificationId: verif.id,
-      targetUserId: userId,
-      actorUserId: userId,
-      actorRole: 'owner',
-      action: 'FACE_MATCH_ATTEMPT',
-      metadata: {
-        result: comparison.comparisonResult,
-        distance: comparison.distance,
-        thresholdUsed: comparison.thresholdUsed,
-      },
-    });
   }
 
   const summary = await getVerificationDetailsForUser(userId);
@@ -782,12 +686,12 @@ async function verifyLiveFace({ userId, liveImageBuffer = null, liveImageBuffers
 }
 
 /**
- * Remove / revoke verification and scrub sensitive documents & extracted PII.
- * When abandonOnly is true (e.g. closing an unfinished wizard), verified records are never touched.
+ * Remove owner's verification (or abandon an unfinished draft) and scrub sensitive documents & PII.
+ * When abandonOnly is true, verified records are never modified.
  */
-async function revokeAndPurgeVerification({ targetUserId, actorUserId, actorRole, note = null, abandonOnly = false }) {
+async function removeVerificationForUser({ userId, abandonOnly = false }) {
   await ensureIdentityVerificationSchema();
-  if (!abandonOnly) clearUserIdDescriptorCache(targetUserId);
+  if (!abandonOnly) clearUserIdDescriptorCache(userId);
 
   const conn = await pool.getConnection();
   let verificationId = null;
@@ -795,18 +699,18 @@ async function revokeAndPurgeVerification({ targetUserId, actorUserId, actorRole
     await conn.beginTransaction();
     const [rows] = await conn.query(
       'SELECT id, verification_status FROM identity_verifications WHERE user_id = ? LIMIT 1',
-      [targetUserId]
+      [userId]
     );
     if (!rows.length) {
       await conn.rollback();
-      return { existed: false, summary: await getVerificationDetailsForUser(targetUserId) };
+      return { existed: false, summary: await getVerificationDetailsForUser(userId) };
     }
     if (abandonOnly && rows[0].verification_status === VERIFICATION_STATUSES.VERIFIED) {
       await conn.rollback();
-      return { existed: false, summary: await getVerificationDetailsForUser(targetUserId) };
+      return { existed: false, summary: await getVerificationDetailsForUser(userId) };
     }
     verificationId = rows[0].id;
-    clearUserIdDescriptorCache(targetUserId);
+    clearUserIdDescriptorCache(userId);
 
     // Delete stored ID document images and face comparison results per retention policy
     await conn.query('DELETE FROM identity_documents WHERE verification_id = ?', [verificationId]);
@@ -829,16 +733,9 @@ async function revokeAndPurgeVerification({ targetUserId, actorUserId, actorRole
            name_match_reason = NULL,
            face_match_result = NULL,
            verification_date = NULL,
-           reviewed_by = NULL,
-           review_note = ?,
-           revoked_by = ?,
-           revoked_at = ${abandonOnly ? 'NULL' : 'NOW()'}
+           consent_given_at = NULL
        WHERE id = ?`,
-      [
-        abandonOnly ? null : (note ? String(note).trim().slice(0, 300) : null),
-        abandonOnly ? null : actorUserId,
-        verificationId,
-      ]
+      [verificationId]
     );
 
     await conn.commit();
@@ -849,72 +746,16 @@ async function revokeAndPurgeVerification({ targetUserId, actorUserId, actorRole
     conn.release();
   }
 
-  await logVerificationEvent({
-    verificationId,
-    targetUserId,
-    actorUserId,
-    actorRole,
-    action: abandonOnly
-      ? 'VERIFICATION_ABANDONED'
-      : (actorRole === 'admin' ? 'ADMIN_REVOKED_VERIFICATION' : 'USER_REMOVED_VERIFICATION'),
-  });
-
   return {
     existed: true,
-    summary: await getVerificationDetailsForUser(targetUserId),
+    summary: await getVerificationDetailsForUser(userId),
   };
 }
 
 /**
- * Admin: List verification statuses (non-PII summary list).
+ * Admin (read-only): View another user's verification details using the same summary fields as the owner.
  */
-async function listVerificationsForAdmin() {
-  await ensureIdentityVerificationSchema();
-  const [rows] = await pool.query(`
-    SELECT
-      iv.id,
-      iv.user_id,
-      u.name AS user_name,
-      u.email AS user_email,
-      u.role AS user_role,
-      u.position AS user_position,
-      iv.verification_status,
-      iv.id_type,
-      iv.name_match_result,
-      iv.name_match_score,
-      iv.face_match_result,
-      iv.verification_date,
-      iv.revoked_at,
-      iv.updated_at
-    FROM identity_verifications iv
-    JOIN users u ON u.id = iv.user_id
-    ORDER BY
-      CASE WHEN iv.name_match_result = 'pending_review' THEN 0 ELSE 1 END,
-      iv.updated_at DESC
-  `);
-  return rows.map((r) => ({
-    id: r.id,
-    userId: r.user_id,
-    userName: r.user_name,
-    userEmail: r.user_email,
-    userRole: r.user_role,
-    userPosition: r.user_position,
-    status: normalizeBinaryStatus(r.verification_status),
-    idType: r.id_type,
-    idTypeLabel: getIdTypeLabel(r.id_type),
-    nameMatchResult: r.name_match_result,
-    nameMatchScore: r.name_match_score !== null ? Number(r.name_match_score) : null,
-    faceMatchResult: r.face_match_result,
-    verificationDate: r.verification_date,
-    revokedAt: r.revoked_at,
-    updatedAt: r.updated_at,
-  }));
-}
-
-/**
- * Admin: Inspect user's verification details (logs access to identity_verification_logs).
- */
-async function getAdminVerificationDetails({ targetUserId, adminUserId }) {
+async function getAdminVerificationDetails({ targetUserId }) {
   await ensureIdentityVerificationSchema();
   const [userRows] = await pool.query(
     'SELECT id, name, email, role, position FROM users WHERE id = ? LIMIT 1',
@@ -927,119 +768,10 @@ async function getAdminVerificationDetails({ targetUserId, adminUserId }) {
   }
 
   const summary = await getVerificationDetailsForUser(targetUserId);
-
-  await logVerificationEvent({
-    verificationId: summary.id || null,
-    targetUserId,
-    actorUserId: adminUserId,
-    actorRole: 'admin',
-    action: 'ADMIN_VIEWED_DETAILS',
-    metadata: { status: summary.status },
-  });
-
-  const [logs] = await pool.query(
-    `SELECT id, actor_user_id, actor_role, action, metadata, created_at
-     FROM identity_verification_logs
-     WHERE target_user_id = ?
-     ORDER BY created_at DESC, id DESC
-     LIMIT 12`,
-    [targetUserId]
-  );
-
   return {
     user: userRows[0],
     verification: summary,
-    accessLogs: logs,
   };
-}
-
-/**
- * Admin: Retrieve decrypted uploaded ID front image (logs document access).
- */
-async function getAdminVerificationDocument({ targetUserId, adminUserId }) {
-  await ensureIdentityVerificationSchema();
-  const [rows] = await pool.query(
-    `SELECT iv.id AS verification_id, d.mime_type, d.encrypted_blob
-     FROM identity_verifications iv
-     JOIN identity_documents d ON d.verification_id = iv.id
-     WHERE iv.user_id = ? AND d.document_type = 'id_front'
-     ORDER BY d.upload_date DESC, d.id DESC
-     LIMIT 1`,
-    [targetUserId]
-  );
-  if (!rows.length) {
-    const err = new Error('No stored ID document found for this user.');
-    err.status = 404;
-    throw err;
-  }
-
-  const buffer = decryptBuffer(rows[0].encrypted_blob);
-  if (!buffer) {
-    const err = new Error('Unable to decrypt stored ID document.');
-    err.status = 500;
-    throw err;
-  }
-
-  await logVerificationEvent({
-    verificationId: rows[0].verification_id,
-    targetUserId,
-    actorUserId: adminUserId,
-    actorRole: 'admin',
-    action: 'ADMIN_VIEWED_DOCUMENT',
-  });
-
-  return {
-    mimeType: rows[0].mime_type || 'image/jpeg',
-    buffer,
-  };
-}
-
-/**
- * Admin: Approve or reject a name-mismatch review (approval advances to face verification, never skips face check).
- */
-async function adminReviewNameMismatch({ targetUserId, adminUserId, decision, note = null }) {
-  await ensureIdentityVerificationSchema();
-  const [rows] = await pool.query(
-    'SELECT id, name_match_result FROM identity_verifications WHERE user_id = ? LIMIT 1',
-    [targetUserId]
-  );
-  if (!rows.length) {
-    const err = new Error('No verification record found for this user.');
-    err.status = 404;
-    throw err;
-  }
-
-  const verif = rows[0];
-  if (!['mismatch', 'pending_review'].includes(verif.name_match_result)) {
-    const err = new Error('This verification record is not awaiting name mismatch review.');
-    err.status = 400;
-    throw err;
-  }
-
-  const approve = decision === 'approve';
-  const nextStatus = VERIFICATION_STATUSES.NOT_VERIFIED;
-  const nextNameResult = approve ? 'admin_approved' : 'rejected';
-  const cleanNote = note ? String(note).trim().slice(0, 300) : null;
-
-  await pool.query(
-    `UPDATE identity_verifications
-     SET verification_status = ?,
-         name_match_result = ?,
-         reviewed_by = ?,
-         review_note = ?
-     WHERE id = ?`,
-    [nextStatus, nextNameResult, adminUserId, cleanNote, verif.id]
-  );
-
-  await logVerificationEvent({
-    verificationId: verif.id,
-    targetUserId,
-    actorUserId: adminUserId,
-    actorRole: 'admin',
-    action: approve ? 'ADMIN_APPROVED_NAME_REVIEW' : 'ADMIN_REJECTED_REVIEW',
-  });
-
-  return getVerificationDetailsForUser(targetUserId);
 }
 
 /**
@@ -1065,12 +797,8 @@ module.exports = {
   getVerificationDetailsForUser,
   getVerifiedBadgesMap,
   processIdUpload,
-  requestNameMismatchReview,
   inspectLiveCameraFrame,
   verifyLiveFace,
-  revokeAndPurgeVerification,
-  listVerificationsForAdmin,
+  removeVerificationForUser,
   getAdminVerificationDetails,
-  getAdminVerificationDocument,
-  adminReviewNameMismatch,
 };

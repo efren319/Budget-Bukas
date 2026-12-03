@@ -177,23 +177,6 @@ async function uploadAndScanId(req, res) {
   }
 }
 
-// POST /api/identity-verification/id/request-review
-async function requestNameReview(req, res) {
-  try {
-    const data = await service.requestNameMismatchReview({
-      userId: req.user.id,
-      note: req.body?.note,
-    });
-    res.json({
-      success: true,
-      message: 'Your verification has been flagged for administrator review.',
-      data,
-    });
-  } catch (err) {
-    res.status(err.status || 500).json({ success: false, message: err.message || 'Failed to request review.' });
-  }
-}
-
 // POST /api/identity-verification/face/inspect
 async function inspectFaceFrame(req, res) {
   try {
@@ -266,11 +249,8 @@ async function removeMyVerification(req, res) {
       req.query.abandon === '1' ||
       req.query.abandon === 'true' ||
       req.body?.abandon === true;
-    const resData = await service.revokeAndPurgeVerification({
-      targetUserId: req.user.id,
-      actorUserId: req.user.id,
-      actorRole: 'owner',
-      note: abandonOnly ? 'Incomplete verification abandoned' : 'Removed by account owner',
+    const resData = await service.removeVerificationForUser({
+      userId: req.user.id,
       abandonOnly,
     });
     res.json({
@@ -286,108 +266,17 @@ async function removeMyVerification(req, res) {
   }
 }
 
-// GET /api/identity-verification/admin/list
-async function adminListVerifications(req, res) {
-  try {
-    const rows = await service.listVerificationsForAdmin();
-    res.json({ success: true, data: rows });
-  } catch (err) {
-    console.error('[IdentityVerification] adminList error:', err);
-    res.status(500).json({ success: false, message: 'Failed to load verification records.' });
-  }
-}
-
-// GET /api/identity-verification/admin/users/:userId
+// GET /api/identity-verification/admin/users/:userId (read-only verification summary)
 async function adminGetUserDetails(req, res) {
   try {
     const targetUserId = parseInt(req.params.userId, 10);
     if (!Number.isInteger(targetUserId) || targetUserId <= 0) {
       return res.status(400).json({ success: false, message: 'Invalid user ID.' });
     }
-    const data = await service.getAdminVerificationDetails({
-      targetUserId,
-      adminUserId: req.user.id,
-    });
+    const data = await service.getAdminVerificationDetails({ targetUserId });
     res.json({ success: true, data });
   } catch (err) {
-    res.status(err.status || 500).json({ success: false, message: err.message || 'Failed to inspect verification.' });
-  }
-}
-
-// GET /api/identity-verification/admin/users/:userId/document
-async function adminGetUserDocument(req, res) {
-  let doc = null;
-  try {
-    const targetUserId = parseInt(req.params.userId, 10);
-    if (!Number.isInteger(targetUserId) || targetUserId <= 0) {
-      return res.status(400).json({ success: false, message: 'Invalid user ID.' });
-    }
-    doc = await service.getAdminVerificationDocument({
-      targetUserId,
-      adminUserId: req.user.id,
-    });
-    res.setHeader('Content-Type', doc.mimeType);
-    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
-    res.send(doc.buffer);
-  } catch (err) {
-    res.status(err.status || 500).json({ success: false, message: err.message || 'Failed to retrieve ID document.' });
-  } finally {
-    if (doc?.buffer) doc.buffer.fill(0);
-  }
-}
-
-// POST /api/identity-verification/admin/users/:userId/review-name
-async function adminReviewName(req, res) {
-  try {
-    const targetUserId = parseInt(req.params.userId, 10);
-    const decision = String(req.body?.decision || '').trim().toLowerCase();
-    if (!Number.isInteger(targetUserId) || targetUserId <= 0) {
-      return res.status(400).json({ success: false, message: 'Invalid user ID.' });
-    }
-    if (!['approve', 'reject'].includes(decision)) {
-      return res.status(400).json({ success: false, message: 'Decision must be approve or reject.' });
-    }
-    const data = await service.adminReviewNameMismatch({
-      targetUserId,
-      adminUserId: req.user.id,
-      decision,
-      note: req.body?.note,
-    });
-    res.json({
-      success: true,
-      message: decision === 'approve'
-        ? 'Name match approved. User may now proceed to face verification.'
-        : 'Verification request rejected.',
-      data,
-    });
-  } catch (err) {
-    res.status(err.status || 500).json({ success: false, message: err.message || 'Review update failed.' });
-  }
-}
-
-// POST /api/identity-verification/admin/users/:userId/revoke
-async function adminRevoke(req, res) {
-  try {
-    const targetUserId = parseInt(req.params.userId, 10);
-    if (!Number.isInteger(targetUserId) || targetUserId <= 0) {
-      return res.status(400).json({ success: false, message: 'Invalid user ID.' });
-    }
-    const resData = await service.revokeAndPurgeVerification({
-      targetUserId,
-      actorUserId: req.user.id,
-      actorRole: 'admin',
-      note: req.body?.note || 'Revoked by administrator',
-    });
-    res.json({
-      success: true,
-      message: resData.existed
-        ? 'User identity verification revoked and documents deleted.'
-        : 'No active verification found for this user.',
-      data: resData.summary,
-    });
-  } catch (err) {
-    console.error('[IdentityVerification] adminRevoke error:', err);
-    res.status(500).json({ success: false, message: 'Failed to revoke verification.' });
+    res.status(err.status || 500).json({ success: false, message: err.message || 'Failed to load verification details.' });
   }
 }
 
@@ -402,13 +291,8 @@ module.exports = {
   getBadges,
   getMyStatus,
   uploadAndScanId,
-  requestNameReview,
   inspectFaceFrame,
   verifyFace,
   removeMyVerification,
-  adminListVerifications,
   adminGetUserDetails,
-  adminGetUserDocument,
-  adminReviewName,
-  adminRevoke,
 };
