@@ -15,10 +15,33 @@ app.use(helmet({
   crossOriginResourcePolicy: { policy: "cross-origin" }
 }));
 
-// CORS — allow env-based frontend origin in production
+// Allow the deployed frontend and local development without wildcard credentials.
+const allowedOrigins = new Set([
+  'https://pondo-sync.vercel.app',
+  'https://budgetbukas-api.onrender.com',
+  ...(process.env.FRONTEND_URL || '').split(',')
+    .map((origin) => origin.trim().replace(/\/+$/, ''))
+    .filter(Boolean),
+]);
+
+function isLocalDevelopmentOrigin(origin) {
+  try {
+    const { hostname, protocol } = new URL(origin);
+    return (protocol === 'http:' || protocol === 'https:') &&
+      (hostname === 'localhost' || hostname === '127.0.0.1');
+  } catch {
+    return false;
+  }
+}
+
 const corsOptions = {
-  origin: '*',
-  credentials: true
+  origin(origin, callback) {
+    if (!origin || allowedOrigins.has(origin) || isLocalDevelopmentOrigin(origin)) {
+      return callback(null, true);
+    }
+    return callback(new Error('Origin is not allowed by CORS.'));
+  },
+  credentials: true,
 };
 app.use(cors(corsOptions));
 

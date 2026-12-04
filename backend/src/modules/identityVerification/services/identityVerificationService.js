@@ -30,16 +30,14 @@ const {
 } = require('../adapters/sharedOcrParser');
 const { getAdapter } = require('../adapters/idAdapterRegistry');
 const {
-  ensureInspectModelsLoaded,
   inspectLiveFrame,
   compareIdAndLiveFace,
 } = require('./faceMatchingService');
 
 let schemaReadyPromise = null;
 
-function warmVerificationEngines() {
+function warmOcrEngine() {
   if (!isIdentityVerificationEnabled()) return;
-  ensureInspectModelsLoaded().catch(() => {});
   warmOcrWorker().catch(() => {});
 }
 
@@ -259,9 +257,6 @@ async function getVerificationDetailsForUser(userId) {
     return formatVerificationSummary(null, null, false);
   }
   const verif = rows[0];
-  if (verif.verification_status !== VERIFICATION_STATUSES.VERIFIED && verif.name_match_result === 'matched') {
-    ensureInspectModelsLoaded().catch(() => {});
-  }
   const [[faceRows], [docRows]] = await Promise.all([
     pool.query(
       'SELECT * FROM face_verification_results WHERE verification_id = ? ORDER BY verification_timestamp DESC, id DESC LIMIT 1',
@@ -890,7 +885,7 @@ async function inspectLiveCameraFrame(frameBuffer, { skipLandmarks = false } = {
 
 module.exports = {
   ensureIdentityVerificationSchema,
-  warmVerificationEngines,
+  warmOcrEngine,
   getVerificationDetailsForUser,
   getVerifiedBadgesMap,
   processIdUpload,
