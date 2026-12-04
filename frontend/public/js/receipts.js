@@ -103,13 +103,12 @@ async function loadReceipts() {
     }
 
     grid.innerHTML = receipts.map(r => {
-      const hasImage = r.file_path && r.file_path.startsWith('data:');
-      const imgHtml = hasImage
-        ? `<img src="${r.file_path}" alt="Receipt">`
-        : `<svg xmlns='http://www.w3.org/2000/svg' width='40' height='40' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.5'><rect x='3' y='3' width='18' height='18' rx='2'/><circle cx='8.5' cy='8.5' r='1.5'/><path d='m21 15-5-5L5 21'/></svg>`;
       return `
         <div class="receipt-card hover-lift" onclick="viewReceipt(${r.id})">
-          <div class="receipt-card-img">${imgHtml}</div>
+          <div class="receipt-card-img">
+            <svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>
+            <img data-receipt-id="${r.id}" alt="Receipt" style="display:none;">
+          </div>
           <div class="receipt-card-body">
             <h5>${r.category || 'Expense'}</h5>
             <p>${formatDate(r.date)}${r.description ? ' • ' + r.description : ''}</p>
@@ -118,10 +117,91 @@ async function loadReceipts() {
         </div>
       `;
     }).join('');
+    loadReceiptThumbnails(grid);
     grid.classList.add('content-fade-in');
   } catch (error) {
     grid.innerHTML = '<div class="empty-state">Error loading receipts</div>';
   }
+}
+
+async function loadReceiptThumbnails(grid) {
+  const images = grid.querySelectorAll('img[data-receipt-id]');
+
+  for (const image of images) {
+    const receiptId = image.dataset.receiptId;
+    let thumbnail = null;
+
+    try {
+      const response = await apiGet(`/receipts/${receiptId}/thumbnail`);
+      thumbnail = response?.success ? response.data?.thumbnail : null;
+    } catch (error) {
+      // Older backend deployments may not have the thumbnail endpoint yet.
+    }
+
+    try {
+      if (!thumbnail) {
+        const receipt = await apiGet(`/receipts/${receiptId}`);
+        const original = receipt?.data?.file_path;
+        if (receipt?.success && original?.startsWith('data:')) {
+          thumbnail = await compressReceiptThumbnail(original);
+        }
+      }
+
+      if (!thumbnail) continue;
+      await displayReceiptThumbnail(image, thumbnail);
+    } catch (error) {
+      console.warn(`Could not load receipt photo ${receiptId}:`, error);
+    }
+  }
+}
+
+async function compressReceiptThumbnail(dataUri) {
+  const original = new Image();
+
+  if (typeof original.decode === 'function') {
+    original.src = dataUri;
+    await original.decode();
+  } else {
+    await new Promise((resolve, reject) => {
+      original.onload = resolve;
+      original.onerror = reject;
+      original.src = dataUri;
+    });
+  }
+
+  const scale = Math.min(480 / original.naturalWidth, 320 / original.naturalHeight, 1);
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(original.naturalWidth * scale));
+  canvas.height = Math.max(1, Math.round(original.naturalHeight * scale));
+
+  const context = canvas.getContext('2d');
+  if (!context) return dataUri;
+
+  context.drawImage(original, 0, 0, canvas.width, canvas.height);
+  return canvas.toDataURL('image/jpeg', 0.65);
+}
+
+function displayReceiptThumbnail(image, thumbnail) {
+  return new Promise((resolve) => {
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      image.removeEventListener('load', finish);
+      image.removeEventListener('error', finish);
+
+      if (image.naturalWidth > 0) {
+        image.style.display = 'block';
+        image.previousElementSibling?.remove();
+      }
+      resolve();
+    };
+
+    image.addEventListener('load', finish);
+    image.addEventListener('error', finish);
+    image.src = thumbnail;
+    if (image.complete) finish();
+  });
 }
 
 async function viewReceipt(id) {

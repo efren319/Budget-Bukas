@@ -11,6 +11,7 @@ const adminPageSize = 7;
 let adminSortColumn = 'name'; // default sort column
 let adminSortOrder = 'asc'; // default sort order
 let adminSelectionMode = false;
+let adminSelectionAnchorId = null;
 const selectedAdminUserIds = new Set();
 let visibleSelectableAdminIds = [];
 
@@ -151,11 +152,7 @@ function initAdmin() {
       toggleAdminUserSelection(cb.dataset.userId, cb.checked);
     });
     adminTbody.addEventListener('click', (e) => {
-      if (!adminSelectionMode) return;
-      if (e.target.closest('button, a, input, label, .kebab-menu-container')) return;
-      const tr = e.target.closest('tr[data-user-id]');
-      if (!tr) return;
-      toggleAdminUserSelection(tr.dataset.userId);
+      handleAdminSelectionClick(e, adminTbody, 'tr[data-user-id]', '.admin-row-check');
     });
   }
 
@@ -167,11 +164,7 @@ function initAdmin() {
       toggleAdminUserSelection(cb.dataset.userId, cb.checked);
     });
     adminCards.addEventListener('click', (e) => {
-      if (!adminSelectionMode) return;
-      if (e.target.closest('button, a, input, label')) return;
-      const card = e.target.closest('.admin-user-card[data-user-id]');
-      if (!card) return;
-      toggleAdminUserSelection(card.dataset.userId);
+      handleAdminSelectionClick(e, adminCards, '.admin-user-card[data-user-id]', '.admin-card-check');
     });
   }
 
@@ -326,7 +319,7 @@ function renderAdminUsers(users = currentUsers) {
 
   if (!paginatedUsers || paginatedUsers.length === 0) {
     visibleSelectableAdminIds = [];
-    tbody.innerHTML = '<tr><td colspan="7" class="text-center" style="padding: 40px; color: var(--text-secondary);">No users found</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="7" class="empty-state" style="padding: 40px; color: var(--text-secondary);">No users found</td></tr>';
     if (cardsContainer) {
       cardsContainer.innerHTML = '<div class="empty-state" style="padding: 32px 16px;">No users found</div>';
     }
@@ -401,9 +394,10 @@ function renderAdminUsers(users = currentUsers) {
       const isSelf = uid === selfId;
       const isSelected = !isSelf && selectedAdminUserIds.has(uid);
       const mobileToggleLabel = m.isActive ? 'Deactivate' : 'Activate';
-      const mobileDeleteBtn = !m.isActive
-        ? `<button type="button" class="btn btn-sm btn-danger admin-card-action-btn" onclick="deleteUserAccount(${m.id})">
-             <i data-lucide="trash-2"></i> Delete
+      const mobileDeleteAction = !m.isActive
+        ? `<button class="btn-deactivate" onclick="deleteUserAccount(${m.id})">
+             <i data-lucide="trash-2" style="color: var(--danger);"></i>
+             <span style="color: var(--danger);">Delete Account</span>
            </button>`
         : '';
 
@@ -426,7 +420,23 @@ function renderAdminUsers(users = currentUsers) {
                 <p class="admin-user-card-email">${m.emailHtml}</p>
               </div>
             </div>
-            <span class="type-badge ${m.statusClass}">${m.statusText}</span>
+            <div class="kebab-menu-container admin-user-card-menu">
+              <button type="button" class="kebab-trigger" title="More actions for ${m.nameHtml}" aria-label="More actions for ${m.nameHtml}">
+                <i data-lucide="more-vertical" style="width: 18px; height: 18px;"></i>
+              </button>
+              <div class="kebab-dropdown">
+                <button type="button" onclick="openEditMemberModal(${m.id})">
+                  <i data-lucide="edit-2"></i> Edit User
+                </button>
+                <button type="button" onclick="resetUserPassword(${m.id})">
+                  <i data-lucide="key"></i> Reset Password
+                </button>
+                <button type="button" class="${m.statusActionClass}" onclick="${m.toggleStatusCall}">
+                  <i data-lucide="${m.statusActionIcon}"></i> ${mobileToggleLabel}
+                </button>
+                ${mobileDeleteAction}
+              </div>
+            </div>
           </div>
 
           <div class="admin-user-card-details">
@@ -438,21 +448,9 @@ function renderAdminUsers(users = currentUsers) {
               <span class="admin-user-detail-label">Role</span>
               <span class="admin-user-detail-badges">
                 <span class="type-badge role-${m.roleClass}">${m.roleHtml}</span>
+                <span class="admin-user-status-dot ${m.isActive ? 'is-active' : 'is-inactive'}" role="img" aria-label="${m.statusText}" title="${m.statusText}"></span>
               </span>
             </div>
-          </div>
-
-          <div class="admin-user-card-actions">
-            <button type="button" class="btn btn-sm btn-secondary admin-card-action-btn" onclick="openEditMemberModal(${m.id})">
-              <i data-lucide="edit-2"></i> Edit User
-            </button>
-            <button type="button" class="btn btn-sm btn-secondary admin-card-action-btn" onclick="resetUserPassword(${m.id})">
-              <i data-lucide="key"></i> Reset Password
-            </button>
-            <button type="button" class="btn btn-sm btn-secondary admin-card-action-btn ${m.statusActionClass}" onclick="${m.toggleStatusCall}">
-              <i data-lucide="${m.statusActionIcon}"></i> ${mobileToggleLabel}
-            </button>
-            ${mobileDeleteBtn}
           </div>
         </article>
       `;
@@ -782,6 +780,7 @@ function toggleAdminSelectionMode(forceState) {
 
   if (!adminSelectionMode) {
     selectedAdminUserIds.clear();
+    adminSelectionAnchorId = null;
   }
   if (page) page.classList.toggle('selection-mode', adminSelectionMode);
   if (btn) {
@@ -809,6 +808,60 @@ function toggleAdminUserSelection(userId, forceChecked) {
   if (next) selectedAdminUserIds.add(numId);
   else selectedAdminUserIds.delete(numId);
   syncAdminSelectionDOM();
+}
+
+function handleAdminSelectionClick(event, container, itemSelector, checkboxSelector) {
+  if (!adminSelectionMode) return;
+
+  const item = event.target.closest(itemSelector);
+  if (!item) return;
+
+  const checkbox = event.target.closest(checkboxSelector);
+  const userId = Number(item.dataset.userId);
+  if (checkbox) {
+    if (checkbox.disabled) return;
+    if (event.shiftKey) {
+      event.preventDefault();
+      selectAdminUserRange(userId, checkbox.checked, container, itemSelector);
+    } else {
+      adminSelectionAnchorId = userId;
+    }
+    return;
+  }
+
+  if (event.target.closest('button, a, input, label, .kebab-menu-container')) return;
+  const rowCheckbox = item.querySelector(checkboxSelector);
+  if (rowCheckbox?.disabled) return;
+
+  const checked = !selectedAdminUserIds.has(userId);
+  if (event.shiftKey) {
+    selectAdminUserRange(userId, checked, container, itemSelector);
+  } else {
+    adminSelectionAnchorId = userId;
+    toggleAdminUserSelection(userId, checked);
+  }
+}
+
+function selectAdminUserRange(userId, checked, container, itemSelector) {
+  const visibleIds = Array.from(container.querySelectorAll(itemSelector), (item) => Number(item.dataset.userId));
+  const targetIndex = visibleIds.indexOf(Number(userId));
+  let anchorIndex = visibleIds.indexOf(Number(adminSelectionAnchorId));
+  if (targetIndex === -1) return;
+  if (anchorIndex === -1) {
+    anchorIndex = targetIndex;
+    adminSelectionAnchorId = Number(userId);
+  }
+
+  const start = Math.min(anchorIndex, targetIndex);
+  const end = Math.max(anchorIndex, targetIndex);
+
+  // Apply the clicked user's state first so existing active/inactive limits stay anchored to it.
+  toggleAdminUserSelection(userId, checked);
+  for (let index = start; index <= end; index += 1) {
+    const rangeId = visibleIds[index];
+    if (rangeId !== Number(userId)) toggleAdminUserSelection(rangeId, checked);
+  }
+  setTimeout(syncAdminSelectionDOM, 0);
 }
 
 async function bulkToggleSelectedUsers(forceMakeActive) {

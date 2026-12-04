@@ -4,10 +4,12 @@
 // ============================================
 const { body, query, validationResult } = require('express-validator');
 const pool = require('../config/db');
+const ensureTransactionCreatorSnapshot = require('../migrations/transactionCreatorSnapshot');
 
 // Ensure income.description column and source index exist even on fresh environments
 async function ensureIncomeDescriptionSchema() {
   try {
+    await ensureTransactionCreatorSnapshot();
     await pool.query('ALTER TABLE income ADD COLUMN IF NOT EXISTS description TEXT');
     await pool.query('CREATE INDEX IF NOT EXISTS idx_income_source ON income (source)');
   } catch (err) {
@@ -111,7 +113,7 @@ async function getAll(req, res) {
     let sql = `
       SELECT 
         t.id, t.type, t.amount, t.date, t.created_at, t.user_id,
-        u.name AS user_name,
+        COALESCE(NULLIF(t.created_by_name, ''), u.name, 'Officer') AS user_name,
         i.source,
         e.category,
         COALESCE(i.description, e.description) AS description,
@@ -131,7 +133,7 @@ async function getAll(req, res) {
       amount: 't.amount',
       type: 't.type',
       created_at: 't.created_at',
-      user_name: 'u.name'
+      user_name: "COALESCE(NULLIF(t.created_by_name, ''), u.name, 'Officer')"
     };
     const sortSQL = allowedSortCols[sort] || 't.date';
     const sortOrder = order === 'asc' ? 'ASC' : 'DESC';
@@ -181,7 +183,7 @@ async function getOne(req, res) {
     await incomeSchemaReady;
     const [rows] = await pool.query(`
       SELECT 
-        t.*, u.name AS user_name,
+        t.*, COALESCE(NULLIF(t.created_by_name, ''), u.name, 'Officer') AS user_name,
         i.source,
         e.category,
         COALESCE(i.description, e.description) AS description,
@@ -221,10 +223,13 @@ async function create(req, res) {
     await connection.beginTransaction();
 
     // Insert parent transaction
-    const [txResult] = await connection.query(
-      'INSERT INTO transactions (type, amount, date, user_id) VALUES (?, ?, ?, ?)',
-      [type, amount, date, req.user.id]
-    );
+    const [txResult] = await connection.query(`
+      INSERT INTO transactions (type, amount, date, user_id, created_by_name)
+      SELECT ?, ?, ?, id, name FROM users WHERE id = ?
+    `, [type, amount, date, req.user.id]);
+    if (!txResult.insertId) {
+      throw new Error('Could not identify the officer who created this transaction.');
+    }
     const transactionId = txResult.insertId;
 
     // Insert child record
@@ -406,7 +411,8 @@ async function getStats(req, res) {
 
     // Get recent transactions
     const [recent] = await pool.query(`
-      SELECT t.id, t.type, t.amount, t.date, u.name AS user_name,
+      SELECT t.id, t.type, t.amount, t.date,
+             COALESCE(NULLIF(t.created_by_name, ''), u.name, 'Officer') AS user_name,
              i.source, e.category, COALESCE(i.description, e.description) AS description
       FROM transactions t
       LEFT JOIN users u ON u.id = t.user_id
@@ -661,7 +667,7 @@ async function getAnalyticsData(req, res) {
       // E. All transaction records with details (for breakdowns, recent, and yearly heatmaps)
       pool.query(`
         SELECT t.id, t.type, t.amount, TO_CHAR(t.date, 'YYYY-MM-DD') AS date,
-               u.name AS user_name,
+               COALESCE(NULLIF(t.created_by_name, ''), u.name, 'Officer') AS user_name,
                i.source, e.category, COALESCE(i.description, e.description) AS description
         FROM transactions t
         LEFT JOIN users u ON u.id = t.user_id

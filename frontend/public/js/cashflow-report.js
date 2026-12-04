@@ -63,6 +63,12 @@
     metadata: null,
     allTransactions: [],
     selectedIds: new Set(),
+    reportDateManuallyEdited: false,
+    relatedToManuallyEdited: false,
+    fileNameManuallyEdited: false,
+    beginningBalanceAuto: false,
+    beginningSplitAuto: false,
+    pickerSelectionAnchorId: null,
     pickerFilter: {
       search: '',
       type: 'all', // 'all' | 'income' | 'expense'
@@ -180,7 +186,7 @@
         endingCashSplit: true,
       },
       beginningReconciliation: {
-        manualMode: true,
+        manualMode: false,
         beginningBalance: '',
         cashOnHand: '',
         cashOnBank: '',
@@ -726,8 +732,232 @@
     if (cntEl) cntEl.textContent = String(cnt);
     if (inEl) inEl.textContent = formatDisplayPeso(inflow);
     if (outEl) outEl.textContent = formatDisplayPeso(outflow);
+    syncDefaultReportDateFromSelection();
+    syncDefaultBeginningBalanceFromSelection();
+    syncDefaultGroupHeadingFromSelection();
     recalculateEndingCashSplit(null);
     syncStepperStates();
+  }
+
+  function syncDefaultReportDateFromSelection() {
+    if (state.reportDateManuallyEdited) return;
+
+    const dateInput = document.getElementById('cf-cfg-report-date');
+    if (!dateInput) return;
+
+    const selectedDates = (state.allTransactions || [])
+      .filter((tx) => state.selectedIds.has(tx.id))
+      .map((tx) => String(tx.date || '').slice(0, 10))
+      .filter((date) => /^\d{4}-\d{2}-\d{2}$/.test(date))
+      .sort();
+    const reportDate = selectedDates[0] || todayIso();
+
+    dateInput.value = reportDate;
+    if (state.config) state.config.reportDate = reportDate;
+  }
+
+  function compareTransactionsChronologically(a, b) {
+    const dateOrder = String(a.date || '').localeCompare(String(b.date || ''));
+    return dateOrder || (Number(a.id) - Number(b.id));
+  }
+
+  function getBeginningBalanceBeforeSelection() {
+    const selectedIdSet = new Set(Array.from(state.selectedIds, Number));
+    const selectedRows = (state.allTransactions || []).filter((tx) => selectedIdSet.has(Number(tx.id)));
+    const beginningRows = selectedRows.filter((tx) => tx.isBeginningBalance);
+    const activityRows = selectedRows
+      .filter((tx) => !tx.isBeginningBalance)
+      .sort(compareTransactionsChronologically);
+    const firstActivity = activityRows[0];
+    const firstSelectedRow = [...selectedRows].sort(compareTransactionsChronologically)[0];
+    const priorRows = firstActivity
+      ? (state.allTransactions || []).filter((tx) => compareTransactionsChronologically(tx, firstActivity) < 0)
+      : [];
+    const priorIds = new Set(priorRows.map((tx) => Number(tx.id)));
+    const extraBeginningRows = beginningRows.filter((tx) => !priorIds.has(Number(tx.id)));
+    const balance = round2([...priorRows, ...extraBeginningRows].reduce((currentBalance, tx) => {
+      return currentBalance + (tx.type === 'income' ? Number(tx.amount || 0) : -Number(tx.amount || 0));
+    }, 0));
+
+    const dateBeforeSelection = firstActivity?.date || firstSelectedRow?.date || null;
+    let split = getSavedReportSplitBefore(dateBeforeSelection, balance);
+
+    if (!split) {
+      const openingEntry = firstActivity
+        ? (priorRows.length === 1 && priorRows[0].isBeginningBalance ? priorRows[0] : null)
+        : (beginningRows.length === 1 ? beginningRows[0] : null);
+      if (openingEntry?.openingSplitTracked) {
+        split = {
+          cashOnHand: Number(openingEntry.openingCashOnHand),
+          cashOnBank: Number(openingEntry.openingCashOnBank),
+        };
+      }
+    }
+
+    return { balance, split };
+  }
+
+  function getSavedReportSplitBefore(date, expectedTotal) {
+    if (!date) return null;
+
+    const priorReports = (state.reportsList || [])
+      .filter((report) => report.status === 'final' && report.end_date && report.end_date < date)
+      .map((report) => ({
+        endDate: report.end_date,
+        cashOnHand: parseOptionalNum(report.ending_cash_on_hand),
+        cashOnBank: parseOptionalNum(report.ending_cash_on_bank),
+        savedTotal: parseOptionalNum(report.total_fund),
+      }))
+      .filter((report) => {
+        if (report.cashOnHand === null || report.cashOnBank === null) return false;
+        const splitTotal = round2(report.cashOnHand + report.cashOnBank);
+        if (Math.abs(splitTotal - round2(expectedTotal)) > 0.05) return false;
+        return report.savedTotal === null || Math.abs(splitTotal - report.savedTotal) <= 0.05;
+      })
+      .sort((a, b) => b.endDate.localeCompare(a.endDate));
+
+    return priorReports[0]
+      ? { cashOnHand: priorReports[0].cashOnHand, cashOnBank: priorReports[0].cashOnBank }
+      : null;
+  }
+
+  function reconcileBeginningCashInputs() {
+    const totalInput = document.getElementById('cf-cfg-beg-balance');
+    const handInput = document.getElementById('cf-cfg-beg-hand');
+    const bankInput = document.getElementById('cf-cfg-beg-bank');
+    if (!totalInput || !handInput || !bankInput) return;
+
+    const total = parseOptionalNum(totalInput.value);
+    const hand = parseOptionalNum(handInput.value);
+    const bank = parseOptionalNum(bankInput.value);
+    let autoField = null;
+
+    if (total !== null && hand !== null) {
+      const expectedBank = round2(total - hand);
+      if (bank !== expectedBank) {
+        bankInput.value = formatInputNum(expectedBank);
+        autoField = 'bank';
+      }
+    } else if (total !== null && bank !== null) {
+      const expectedHand = round2(total - bank);
+      if (hand !== expectedHand) {
+        handInput.value = formatInputNum(expectedHand);
+        autoField = 'hand';
+      }
+    } else if (hand !== null && bank !== null) {
+      const expectedTotal = round2(hand + bank);
+      if (total !== expectedTotal) {
+        totalInput.value = formatInputNum(expectedTotal);
+        autoField = 'total';
+      }
+    }
+
+    if (autoField) {
+      state.begAutoField = autoField;
+      state.begManual[autoField] = false;
+    }
+
+    if (state.config?.beginningReconciliation) {
+      state.config.beginningReconciliation.beginningBalance = totalInput.value;
+      state.config.beginningReconciliation.cashOnHand = handInput.value;
+      state.config.beginningReconciliation.cashOnBank = bankInput.value;
+    }
+  }
+
+  function syncDefaultBeginningBalanceFromSelection() {
+    if (!state.beginningBalanceAuto) return;
+
+    const totalInput = document.getElementById('cf-cfg-beg-balance');
+    const handInput = document.getElementById('cf-cfg-beg-hand');
+    const bankInput = document.getElementById('cf-cfg-beg-bank');
+    if (!totalInput || !handInput || !bankInput) return;
+
+    if (state.selectedIds.size === 0) {
+      totalInput.value = '';
+      handInput.value = '';
+      bankInput.value = '';
+      state.beginningSplitAuto = false;
+      state.begManual.total = false;
+      state.begManual.hand = false;
+      state.begManual.bank = false;
+      if (state.config?.beginningReconciliation) {
+        state.config.beginningReconciliation.beginningBalance = '';
+        state.config.beginningReconciliation.cashOnHand = '';
+        state.config.beginningReconciliation.cashOnBank = '';
+      }
+      return;
+    }
+
+    const { balance, split } = getBeginningBalanceBeforeSelection();
+    totalInput.value = formatInputNum(balance);
+    if (handInput) handInput.value = split ? formatInputNum(split.cashOnHand) : '';
+    if (bankInput) bankInput.value = split ? formatInputNum(split.cashOnBank) : '';
+    state.beginningSplitAuto = Boolean(split);
+    state.begManual.total = false;
+    state.begManual.hand = false;
+    state.begManual.bank = false;
+    if (state.config?.beginningReconciliation) {
+      state.config.beginningReconciliation.beginningBalance = formatInputNum(balance);
+      state.config.beginningReconciliation.cashOnHand = split ? formatInputNum(split.cashOnHand) : '';
+      state.config.beginningReconciliation.cashOnBank = split ? formatInputNum(split.cashOnBank) : '';
+    }
+    reconcileBeginningCashInputs();
+  }
+
+  function syncDefaultGroupHeadingFromSelection() {
+    const headingInput = document.getElementById('cf-cfg-group-heading');
+    if (headingInput && !state.relatedToManuallyEdited) {
+      const selectedIdSet = new Set(Array.from(state.selectedIds, Number));
+      const eventNames = new Map();
+      (state.allTransactions || []).forEach((tx) => {
+        if (!selectedIdSet.has(Number(tx.id)) || tx.isBeginningBalance) return;
+        const eventName = String(tx.eventName || '').trim();
+        const categoryOrSource = String(tx.categoryOrSource || '').trim();
+        if (!eventName || eventName.toLowerCase() === categoryOrSource.toLowerCase()) return;
+        const key = eventName.toLowerCase();
+        if (!eventNames.has(key)) eventNames.set(key, eventName);
+      });
+
+      const inferredEvent = eventNames.size === 1 ? Array.from(eventNames.values())[0] : '';
+      const heading = inferredEvent
+        ? inferredEvent.toLowerCase().replace(/\b[a-z]/g, (letter) => letter.toUpperCase())
+        : '';
+      headingInput.value = heading;
+      if (state.config) state.config.customGroupHeading = heading;
+    }
+
+    syncDefaultReportFileName();
+  }
+
+  function syncDefaultReportFileName() {
+    if (state.fileNameManuallyEdited || state.currentReportId) return;
+
+    const relatedTo = document.getElementById('cf-cfg-group-heading')?.value.trim() || '';
+    const reportDate = document.getElementById('cf-cfg-report-date')?.value || todayIso();
+    const fileName = relatedTo ? `${relatedTo} Cash Flow` : `Cash Flow Report ${reportDate}`;
+    state.fileName = fileName;
+
+    const fileNameInput = document.getElementById('cf-editor-filename-input');
+    if (fileNameInput) fileNameInput.value = fileName;
+  }
+
+  function selectPickerTransactionRange(transactionId, checked) {
+    const visible = getFilteredTransactions();
+    const targetIndex = visible.findIndex((tx) => Number(tx.id) === Number(transactionId));
+    let anchorIndex = visible.findIndex((tx) => Number(tx.id) === Number(state.pickerSelectionAnchorId));
+    if (targetIndex === -1) return;
+    if (anchorIndex === -1) {
+      anchorIndex = targetIndex;
+      state.pickerSelectionAnchorId = Number(transactionId);
+    }
+
+    const start = Math.min(anchorIndex, targetIndex);
+    const end = Math.max(anchorIndex, targetIndex);
+    for (let index = start; index <= end; index += 1) {
+      const id = visible[index].id;
+      if (checked) state.selectedIds.add(id);
+      else state.selectedIds.delete(id);
+    }
   }
 
   function syncGroupFilterPopupUI(closePopup = false) {
@@ -878,6 +1108,8 @@
     const bank = parseOptionalNum(bankEl.value);
 
     const editedVal = editedKey === 'total' ? total : (editedKey === 'hand' ? hand : bank);
+    state.beginningBalanceAuto = false;
+    state.beginningSplitAuto = false;
     state.begManual[editedKey] = editedVal !== null;
 
     if (editedKey === 'total') {
@@ -1083,7 +1315,7 @@
       selectedTransactionIds: Array.from(state.selectedIds),
       sections: getSelectedSectionsFromUI(),
       beginningReconciliation: {
-        manualMode: true,
+        manualMode: !state.beginningBalanceAuto || state.beginningSplitAuto,
         beginningBalance: document.getElementById('cf-cfg-beg-balance')?.value ?? '',
         cashOnHand: document.getElementById('cf-cfg-beg-hand')?.value ?? '',
         cashOnBank: document.getElementById('cf-cfg-beg-bank')?.value ?? '',
@@ -1142,10 +1374,12 @@
     setVal('cf-cfg-end-hand', cfg.cashReconciliation?.endingCashOnHand ?? '');
     setVal('cf-cfg-end-bank', cfg.cashReconciliation?.endingCashOnBank ?? '');
 
+    state.beginningBalanceAuto = cfg.beginningReconciliation?.manualMode === false;
+    state.beginningSplitAuto = false;
     state.begManual = {
-      total: parseOptionalNum(cfg.beginningReconciliation?.beginningBalance) !== null,
-      hand: parseOptionalNum(cfg.beginningReconciliation?.cashOnHand) !== null,
-      bank: parseOptionalNum(cfg.beginningReconciliation?.cashOnBank) !== null,
+      total: !state.beginningBalanceAuto && parseOptionalNum(cfg.beginningReconciliation?.beginningBalance) !== null,
+      hand: !state.beginningBalanceAuto && parseOptionalNum(cfg.beginningReconciliation?.cashOnHand) !== null,
+      bank: !state.beginningBalanceAuto && parseOptionalNum(cfg.beginningReconciliation?.cashOnBank) !== null,
     };
     state.begAutoField = null;
     state.endingCashMode =
@@ -1159,6 +1393,8 @@
     if (endCb && cfg.sections && Object.prototype.hasOwnProperty.call(cfg.sections, 'endingCashSplit')) {
       endCb.checked = Boolean(cfg.sections.endingCashSplit);
     }
+
+    reconcileBeginningCashInputs();
 
     setVal('cf-sig-prep-name', cfg.signatories?.preparedBy?.name || '');
     setVal('cf-sig-prep-pos', cfg.signatories?.preparedBy?.position || '');
@@ -1185,6 +1421,49 @@
     if (advPos) advPos.disabled = !enabled;
     if (advRow) advRow.classList.toggle('hidden', !enabled);
     if (addBtn) addBtn.classList.toggle('hidden', enabled);
+  }
+
+  function fillSignatoriesFromOfficers(onlyEmpty = false) {
+    const officers = state.metadata?.officers || [];
+    const findOfficer = (...roles) => {
+      const normalizedRoles = roles.map((role) => role.toLowerCase());
+      const positionOf = (officer) => String(officer.position || '').trim().toLowerCase();
+      const exactMatch = officers.find((officer) => normalizedRoles.includes(positionOf(officer)));
+      if (exactMatch) return exactMatch;
+
+      return officers.find((officer) => {
+        const position = positionOf(officer);
+        if (normalizedRoles.includes('president') && position.includes('vice president')) return false;
+        return normalizedRoles.some((role) => position.includes(role));
+      });
+    };
+
+    const fillFields = (officer, nameId, positionId) => {
+      if (!officer) return;
+      const nameInput = document.getElementById(nameId);
+      const positionInput = document.getElementById(positionId);
+      if (nameInput && (!onlyEmpty || !nameInput.value.trim())) nameInput.value = officer.name || '';
+      if (positionInput && (!onlyEmpty || !positionInput.value.trim())) {
+        positionInput.value = officer.position ? `${officer.position}, JPCS` : '';
+      }
+    };
+
+    fillFields(findOfficer('treasurer'), 'cf-sig-prep-name', 'cf-sig-prep-pos');
+    fillFields(findOfficer('auditor'), 'cf-sig-aud-name', 'cf-sig-aud-pos');
+    fillFields(findOfficer('president'), 'cf-sig-not-name', 'cf-sig-not-pos');
+
+    const adviser = findOfficer('adviser', 'advisor');
+    if (adviser) {
+      const nameInput = document.getElementById('cf-sig-adv-name');
+      const positionInput = document.getElementById('cf-sig-adv-pos');
+      const hasExistingEntry = Boolean(nameInput?.value.trim() || positionInput?.value.trim());
+      if (!onlyEmpty || !hasExistingEntry) {
+        const adviserCheckbox = document.getElementById('cf-sig-adv-enabled');
+        if (adviserCheckbox) adviserCheckbox.checked = true;
+      }
+      fillFields(adviser, 'cf-sig-adv-name', 'cf-sig-adv-pos');
+      syncAdviserInputState();
+    }
   }
 
   function syncReconciliationVisibility() {
@@ -1748,7 +2027,20 @@
     updatePreviewBadge('loading', 'Updating...');
 
     try {
-      const res = await apiPost('/reports/preview', cfg);
+      let res;
+      try {
+        res = await apiPost('/reports/preview', cfg);
+      } catch (error) {
+        // The preview request is read-only, so retry once after a brief API restart.
+        if (!(error instanceof TypeError)) throw error;
+        if (seq !== state.previewSeq) return null;
+
+        updatePreviewBadge('loading', 'Reconnecting...');
+        await new Promise((resolve) => setTimeout(resolve, 700));
+        if (seq !== state.previewSeq) return null;
+
+        res = await apiPost('/reports/preview', cfg);
+      }
       if (seq !== state.previewSeq) return null; // Discard stale response
       if (!res || !res.success || !res.data) {
         throw new Error(res?.message || 'Preview error');
@@ -2306,13 +2598,20 @@
         apiGet('/reports'),
       ]);
 
+      if (listRes && listRes.success) {
+        state.reportsList = listRes.data || [];
+        renderReportsHistory();
+      }
+
       if (metaRes && metaRes.success) {
         state.metadata = metaRes.data;
         state.allTransactions = metaRes.data.transactions || [];
+        const isNewReport = !state.config;
         if (!state.config) {
           state.config = getDefaultConfig();
           applyConfigToUI(state.config);
         }
+        if (isNewReport) fillSignatoriesFromOfficers(true);
         populatePickerGroupFilter();
         renderTransactionPickerRows();
         if (!state.previewDocumentHtml) {
@@ -2320,10 +2619,6 @@
         }
       }
 
-      if (listRes && listRes.success) {
-        state.reportsList = listRes.data || [];
-        renderReportsHistory();
-      }
     } catch (err) {
       showToast(err.message || 'Failed to load Cash Flow Report data', 'error');
     }
@@ -2648,6 +2943,9 @@
       const r = res.data;
 
       state.currentReportId = r.id;
+      state.reportDateManuallyEdited = true;
+      state.relatedToManuallyEdited = true;
+      state.fileNameManuallyEdited = true;
       state.fileName = r.file_name || '';
       state.status = 'final';
       state.dirty = false;
@@ -2669,7 +2967,7 @@
         sections: r.selected_sections || {},
         signatories: r.signatories || {},
         beginningReconciliation: {
-          manualMode: true,
+          manualMode: r.financial_snapshot?.isManualBeginning !== false,
           beginningBalance: r.financial_snapshot?.beginningBalance ?? '',
           cashOnHand: r.financial_snapshot?.openingCashOnHand ?? '',
           cashOnBank: r.financial_snapshot?.openingCashOnBank ?? '',
@@ -2942,6 +3240,7 @@
     // Step 1: Table header master checkbox (select / clear all visible rows)
     document.getElementById('cf-tx-check-all')?.addEventListener('change', (e) => {
       const checkAll = e.target.checked;
+      state.pickerSelectionAnchorId = null;
       getFilteredTransactions().forEach((tx) => {
         if (checkAll) state.selectedIds.add(tx.id);
         else state.selectedIds.delete(tx.id);
@@ -2959,15 +3258,22 @@
       const txId = parseInt(row.dataset.txId, 10);
       if (!Number.isInteger(txId)) return;
 
-      const isDirectCb = e.target.classList.contains('cf-row-cb');
-      const nextChecked = isDirectCb ? e.target.checked : !state.selectedIds.has(txId);
-      if (nextChecked) state.selectedIds.add(txId);
-      else state.selectedIds.delete(txId);
+      const checkbox = e.target.closest('.cf-row-cb');
+      const nextChecked = checkbox ? checkbox.checked : !state.selectedIds.has(txId);
+      if (e.shiftKey) {
+        e.preventDefault();
+        selectPickerTransactionRange(txId, nextChecked);
+        renderTransactionPickerRows();
+        setTimeout(renderTransactionPickerRows, 0);
+      } else {
+        state.pickerSelectionAnchorId = txId;
+        if (nextChecked) state.selectedIds.add(txId);
+        else state.selectedIds.delete(txId);
 
-      row.classList.toggle('selected', nextChecked);
-      row.classList.toggle('row-selected', nextChecked);
-      const cb = row.querySelector('.cf-row-cb');
-      if (cb) cb.checked = nextChecked;
+        row.classList.toggle('selected', nextChecked);
+        row.classList.toggle('row-selected', nextChecked);
+        if (checkbox) checkbox.checked = nextChecked;
+      }
 
       const visible = getFilteredTransactions();
       const masterCb = document.getElementById('cf-tx-check-all');
@@ -3017,7 +3323,21 @@
       document.getElementById(id)?.addEventListener('input', () => scheduleLivePreview(300));
     });
 
-    document.getElementById('cf-cfg-report-date')?.addEventListener('change', () => scheduleLivePreview(120));
+    const reportDateInput = document.getElementById('cf-cfg-report-date');
+    reportDateInput?.addEventListener('input', () => {
+      state.reportDateManuallyEdited = true;
+      syncDefaultReportFileName();
+    });
+    reportDateInput?.addEventListener('change', () => {
+      state.reportDateManuallyEdited = true;
+      syncDefaultReportFileName();
+      scheduleLivePreview(120);
+    });
+
+    document.getElementById('cf-cfg-group-heading')?.addEventListener('input', () => {
+      state.relatedToManuallyEdited = true;
+      syncDefaultReportFileName();
+    });
 
     document.querySelectorAll('#cf-step-step2 input[type="checkbox"][data-section]').forEach((cb) => {
       cb.addEventListener('change', () => {
@@ -3041,31 +3361,7 @@
 
     // Load Officers helper
     document.getElementById('cf-btn-autofill-signatories')?.addEventListener('click', () => {
-      const officers = state.metadata?.officers || [];
-      const findRole = (kw) => officers.find((o) => (o.position || '').toLowerCase().includes(kw));
-      const treasurer = findRole('treasurer');
-      const auditor = findRole('auditor');
-      const president = findRole('president');
-      const adviser = findRole('adviser');
-      if (treasurer) {
-        document.getElementById('cf-sig-prep-name').value = treasurer.name;
-        document.getElementById('cf-sig-prep-pos').value = `${treasurer.position}, JPCS`;
-      }
-      if (auditor) {
-        document.getElementById('cf-sig-aud-name').value = auditor.name;
-        document.getElementById('cf-sig-aud-pos').value = `${auditor.position}, JPCS`;
-      }
-      if (president) {
-        document.getElementById('cf-sig-not-name').value = president.name;
-        document.getElementById('cf-sig-not-pos').value = `${president.position}, JPCS`;
-      }
-      if (adviser) {
-        const advCb = document.getElementById('cf-sig-adv-enabled');
-        if (advCb) advCb.checked = true;
-        syncAdviserInputState();
-        document.getElementById('cf-sig-adv-name').value = adviser.name;
-        document.getElementById('cf-sig-adv-pos').value = `${adviser.position}, JPCS`;
-      }
+      fillSignatoriesFromOfficers();
       scheduleLivePreview(100);
       showToast('Loaded active officer names from PondoSync directory.');
     });
@@ -3215,6 +3511,7 @@
     document.getElementById('cf-btn-refresh-history')?.addEventListener('click', loadMetadataAndHistory);
     document.getElementById('cf-editor-filename-input')?.addEventListener('input', (e) => {
       state.fileName = e.target.value || '';
+      state.fileNameManuallyEdited = true;
       state.dirty = true;
       state.manualEditsMade = true;
       validateEditorFileName({ focusOnError: false, allowBlank: true });

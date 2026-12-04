@@ -23,7 +23,14 @@
   let maxReachedStep = 1;
   let selectedIdType = 'philsys_id';
   let selectedIdFile = null;
+  let selectedOriginalIdFile = null;
   let selectedIdPreviewUrl = null;
+  let idCropper = null;
+  let cropImageElement = null;
+  let cropPoints = null;
+  let cropScale = 1;
+  let cropOffset = { x: 0, y: 0 };
+  let cropCorner = -1;
   let consentChecked = false;
   let cameraStream = null;
   let cameraSessionId = 0;
@@ -37,7 +44,7 @@
   let closePeakHeightRatio = 0.48;
   let yawSamples = [];
   let heightSamples = [];
-  let poseFrames = { center: null, closer: null, farther: null, left: null, right: null };
+  let centerPoseFrame = null;
 
   function esc(str) {
     return String(str ?? '')
@@ -50,22 +57,12 @@
 
   function formatDisplayDate(val) {
     if (!val) return '—';
-    const d = new Date(val);
+    const dateParts = String(val).match(/^(\d{4})-(\d{2})-(\d{2})/);
+    const d = dateParts
+      ? new Date(Number(dateParts[1]), Number(dateParts[2]) - 1, Number(dateParts[3]))
+      : new Date(val);
     if (Number.isNaN(d.getTime())) return String(val);
     return d.toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' });
-  }
-
-  function formatDisplayDateTime(val) {
-    if (!val) return '—';
-    const d = new Date(val);
-    if (Number.isNaN(d.getTime())) return String(val);
-    return d.toLocaleString('en-US', {
-      year: 'numeric',
-      month: 'short',
-      day: 'numeric',
-      hour: 'numeric',
-      minute: '2-digit',
-    });
   }
 
   function getStatusMeta(status) {
@@ -405,7 +402,7 @@
     closePeakHeightRatio = 0.48;
     yawSamples = [];
     heightSamples = [];
-    poseFrames = { center: null, closer: null, farther: null, left: null, right: null };
+    centerPoseFrame = null;
   }
 
   function openWizardModal() {
@@ -495,7 +492,6 @@
     const errorHtml = errorMsg
       ? `<div class="iv-settings-alert" style="border-color: rgba(255,59,92,0.45); background: rgba(255,59,92,0.1);">${esc(errorMsg)}</div>`
       : '';
-
     const bindStepperClicks = () => {
       body.querySelectorAll('.iv-stage-tab[data-iv-clickable="true"]').forEach((tab) => {
         tab.addEventListener('click', () => {
@@ -601,7 +597,7 @@
         if (submitBtn) submitBtn.disabled = !(selectedIdFile && consentChecked);
       };
 
-      const acceptIdFile = (file) => {
+      const acceptIdFile = async (file) => {
         if (!file) return;
         if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
           renderWizardStep('Unsupported file format. Please select a JPG, PNG, or WebP image.');
@@ -611,11 +607,18 @@
           renderWizardStep('Uploaded image exceeds the 5 MB limit. Please upload a smaller image.');
           return;
         }
-        if (selectedIdPreviewUrl) URL.revokeObjectURL(selectedIdPreviewUrl);
-        selectedIdFile = file;
-        selectedIdPreviewUrl = URL.createObjectURL(file);
-        maxReachedStep = 1;
-        renderWizardStep();
+        try {
+          selectedOriginalIdFile = file;
+          const cropped = await cropUploadedId(file);
+          if (!cropped) { selectedOriginalIdFile = null; return; }
+          if (selectedIdPreviewUrl) URL.revokeObjectURL(selectedIdPreviewUrl);
+          selectedIdFile = cropped;
+          selectedIdPreviewUrl = URL.createObjectURL(cropped);
+          maxReachedStep = 1;
+          renderWizardStep();
+        } catch (error) {
+          renderWizardStep(error.message || 'Could not crop this image.');
+        }
       };
 
       consentBox?.addEventListener('change', () => {
@@ -750,7 +753,7 @@
         ${renderStepperHtml(4, true)}
         <div style="text-align:center; padding: 38px 12px;">
           <i data-lucide="loader-2" class="spin" style="width:30px; height:30px; color:var(--gold); margin-bottom:10px;"></i>
-          <p style="margin:0; font-size:0.9rem; color:var(--text-primary);">Verifying similarity across captured angles...</p>
+          <p style="margin:0; font-size:0.9rem; color:var(--text-primary);">Comparing your face with the ID photo...</p>
           <p style="margin:6px 0 0; font-size:0.74rem; color:var(--text-muted);">Live frames are discarded immediately after matching.</p>
         </div>
       `;
@@ -766,8 +769,9 @@
           ${buildStep5AvatarHtml()}
           <h4 style="margin:0 0 6px; font-family:var(--font-display); color:var(--gold-light);">Identity verified</h4>
           <p style="margin:0 auto; max-width:380px; font-size:0.82rem; color:var(--text-secondary); line-height:1.45;">
-            Your Verified badge is active (${esc(simPct)} match).
+            Your Verified badge is active (${esc(simPct)} face similarity).
           </p>
+          <p style="margin:6px auto 0; max-width:380px; font-size:0.7rem; color:var(--text-muted);">Similarity is a model score, not a probability of identity.</p>
         </div>
         <div class="iv-wizard-actions iv-actions-center">
           <button type="button" class="btn btn-primary iv-primary-pill" id="iv-step5-done">Done</button>
@@ -784,6 +788,113 @@
 
     if (typeof lucide !== 'undefined') lucide.createIcons();
     void isStep2Busy;
+  }
+
+  function solveCropSystem(matrix, values) {
+    const rows = matrix.map((row, index) => [...row, values[index]]);
+    const size = values.length;
+    for (let col = 0; col < size; col += 1) {
+      let pivot = col;
+      for (let row = col + 1; row < size; row += 1) if (Math.abs(rows[row][col]) > Math.abs(rows[pivot][col])) pivot = row;
+      if (Math.abs(rows[pivot][col]) < 1e-10) throw new Error('Invalid crop corners.');
+      [rows[col], rows[pivot]] = [rows[pivot], rows[col]];
+      const divisor = rows[col][col];
+      for (let cell = col; cell <= size; cell += 1) rows[col][cell] /= divisor;
+      for (let row = 0; row < size; row += 1) {
+        if (row === col) continue;
+        const factor = rows[row][col];
+        for (let cell = col; cell <= size; cell += 1) rows[row][cell] -= factor * rows[col][cell];
+      }
+    }
+    return rows.map(row => row[size]);
+  }
+
+  function drawPerspectiveCrop(context, image, corners, width, height) {
+    const outputCorners = [{x:0,y:0},{x:width,y:0},{x:width,y:height},{x:0,y:height}];
+    const matrix = [], values = [];
+    outputCorners.forEach((point, index) => {
+      const source = corners[index];
+      matrix.push([point.x,point.y,1,0,0,0,-source.x*point.x,-source.x*point.y]); values.push(source.x);
+      matrix.push([0,0,0,point.x,point.y,1,-source.y*point.x,-source.y*point.y]); values.push(source.y);
+    });
+    const h = solveCropSystem(matrix, values);
+    const sourceAt = (x,y) => { const d=h[6]*x+h[7]*y+1; return {x:(h[0]*x+h[1]*y+h[2])/d,y:(h[3]*x+h[4]*y+h[5])/d}; };
+    const transform = (src,dst) => {
+      const m=src.map(p=>[p.x,p.y,1]); const x=solveCropSystem(m,dst.map(p=>p.x)); const y=solveCropSystem(m,dst.map(p=>p.y));
+      return [x[0],y[0],x[1],y[1],x[2],y[2]];
+    };
+    const triangle = (dst) => {
+      const src=dst.map(p=>sourceAt(p.x,p.y)); const t=transform(src,dst);
+      context.save(); context.beginPath(); context.moveTo(dst[0].x,dst[0].y); context.lineTo(dst[1].x,dst[1].y); context.lineTo(dst[2].x,dst[2].y); context.closePath(); context.clip();
+      context.setTransform(t[0],t[1],t[2],t[3],t[4],t[5]); context.drawImage(image,0,0); context.restore();
+    };
+    const rows=14, cols=14;
+    for(let row=0;row<rows;row+=1) for(let col=0;col<cols;col+=1) {
+      const x=width*col/cols, x2=width*(col+1)/cols, y=height*row/rows, y2=height*(row+1)/rows;
+      const a={x,y}, b={x:x2,y}, c={x:x2,y:y2}, d={x,y:y2}; triangle([a,b,c]); triangle([a,c,d]);
+    }
+    context.setTransform(1,0,0,1,0,0);
+  }
+
+  async function cropUploadedId(file) {
+    const url = URL.createObjectURL(file);
+    const image = new Image();
+    image.src = url;
+    try {
+      await new Promise((resolve, reject) => { image.onload = resolve; image.onerror = reject; });
+      cropImageElement = image;
+      cropPoints = [{ x: 0, y: 0 }, { x: image.naturalWidth, y: 0 }, { x: image.naturalWidth, y: image.naturalHeight }, { x: 0, y: image.naturalHeight }];
+      const modal = document.createElement('div');
+      modal.className = 'iv-crop-modal';
+      modal.innerHTML = `<section class="iv-crop-dialog" role="dialog" aria-modal="true" aria-labelledby="iv-crop-title">
+        <header class="iv-crop-header"><span class="iv-crop-icon">⌗</span><div><h3 id="iv-crop-title">Adjust your ID</h3><p>Drag each corner handle to the ID corners. Drag elsewhere to move the image.</p></div><button type="button" class="iv-crop-close" data-crop-cancel aria-label="Cancel crop">×</button></header>
+        <div class="iv-crop-stage"><canvas aria-label="Move the four crop corners independently"></canvas></div>
+        <footer class="iv-crop-actions"><button type="button" class="btn btn-secondary" data-crop-reset>Reset</button><button type="button" class="btn btn-secondary" data-crop-cancel>Cancel</button><button type="button" class="btn btn-primary" data-crop-confirm>Confirm crop →</button></footer>
+      </section>`;
+      document.body.appendChild(modal);
+      const canvas = modal.querySelector('canvas');
+      const draw = () => {
+        const rect = canvas.getBoundingClientRect();
+        const dpr = window.devicePixelRatio || 1;
+        canvas.width = Math.max(1, rect.width * dpr); canvas.height = Math.max(1, rect.height * dpr);
+        const ctx = canvas.getContext('2d'); ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.fillStyle = 'var(--surface, #f7f8ff)'; ctx.fillRect(0, 0, rect.width, rect.height);
+        cropScale = Math.min(rect.width / image.naturalWidth, rect.height / image.naturalHeight) * 0.92;
+        const ox = (rect.width - image.naturalWidth * cropScale) / 2 + cropOffset.x;
+        const oy = (rect.height - image.naturalHeight * cropScale) / 2 + cropOffset.y;
+        ctx.drawImage(image, ox, oy, image.naturalWidth * cropScale, image.naturalHeight * cropScale);
+        const points = cropPoints.map(p => ({ x: ox + p.x * cropScale, y: oy + p.y * cropScale }));
+        ctx.fillStyle = 'rgba(30,40,75,.42)'; ctx.beginPath(); ctx.rect(0, 0, rect.width, rect.height);
+        points.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)); ctx.closePath(); ctx.fill('evenodd');
+        ctx.beginPath(); points.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)); ctx.closePath();
+        ctx.strokeStyle = '#fff'; ctx.lineWidth = 5; ctx.stroke(); ctx.strokeStyle = 'var(--gold, #5262ff)'; ctx.lineWidth = 2.5; ctx.stroke();
+        points.forEach(p => { ctx.beginPath(); ctx.arc(p.x, p.y, 10, 0, Math.PI * 2); ctx.fillStyle = 'var(--gold, #5262ff)'; ctx.fill(); ctx.lineWidth = 3; ctx.strokeStyle = '#fff'; ctx.stroke(); });
+        canvas._cropMap = { ox, oy };
+      };
+      draw();
+      return await new Promise(resolve => {
+        let down = null;
+        const close = blob => { modal.remove(); cropImageElement = null; cropPoints = null; URL.revokeObjectURL(url); resolve(blob); };
+        canvas.onpointerdown = e => {
+          const r = canvas.getBoundingClientRect(), p = { x: e.clientX - r.left, y: e.clientY - r.top }, map = canvas._cropMap;
+          const handles = cropPoints.map(q => ({ x: map.ox + q.x * cropScale, y: map.oy + q.y * cropScale }));
+          cropCorner = handles.findIndex(h => Math.hypot(h.x-p.x,h.y-p.y) < 24); down = { x:e.clientX, y:e.clientY, offset:{...cropOffset} }; canvas.setPointerCapture(e.pointerId);
+        };
+        canvas.onpointermove = e => { if (!down) return; const r=canvas.getBoundingClientRect(), map=canvas._cropMap;
+          if(cropCorner>=0){const p={x:(e.clientX-r.left-map.ox)/cropScale,y:(e.clientY-r.top-map.oy)/cropScale}; cropPoints[cropCorner]={x:Math.max(0,Math.min(image.naturalWidth,p.x)),y:Math.max(0,Math.min(image.naturalHeight,p.y))};}
+          else cropOffset={x:down.offset.x+e.clientX-down.x,y:down.offset.y+e.clientY-down.y}; draw(); };
+        canvas.onpointerup = canvas.onpointercancel = () => { down=null; cropCorner=-1; };
+        modal.querySelectorAll('[data-crop-cancel]').forEach(b=>b.onclick=()=>close(null));
+        modal.querySelector('[data-crop-reset]').onclick=()=>{cropPoints=[{x:0,y:0},{x:image.naturalWidth,y:0},{x:image.naturalWidth,y:image.naturalHeight},{x:0,y:image.naturalHeight}];cropOffset={x:0,y:0};draw();};
+        modal.querySelector('[data-crop-confirm]').onclick=()=>{
+          const p=cropPoints, width=Math.round((Math.hypot(p[1].x-p[0].x,p[1].y-p[0].y)+Math.hypot(p[2].x-p[3].x,p[2].y-p[3].y))/2), height=Math.round((Math.hypot(p[3].x-p[0].x,p[3].y-p[0].y)+Math.hypot(p[2].x-p[1].x,p[2].y-p[1].y))/2);
+          const out=document.createElement('canvas'); out.width=Math.max(1,Math.min(width,2400)); out.height=Math.max(1,Math.min(height,1600)); const ctx=out.getContext('2d');
+          drawPerspectiveCrop(ctx, image, p, out.width, out.height);
+          out.toBlob(blob=>close(blob?new File([blob],'id-cropped.jpg',{type:'image/jpeg'}):null),'image/jpeg',.94);
+        };
+        modal.addEventListener('click',e=>{if(e.target===modal)close(null);});
+      });
+    } catch (error) { cropImageElement = null; cropPoints = null; URL.revokeObjectURL(url); throw new Error('Could not open the selected image for cropping.'); }
   }
 
   async function prepareIdUploadBlob(file) {
@@ -829,13 +940,40 @@
     renderWizardStep();
 
     try {
-      const uploadBlob = await prepareIdUploadBlob(selectedIdFile);
-      const formData = new FormData();
-      formData.append('idType', selectedIdType);
-      formData.append('consent', 'true');
-      formData.append('idImage', uploadBlob, selectedIdFile.name || 'id.jpg');
-
-      const res = await apiUpload('/identity-verification/id/upload', formData);
+      const sendImage = async (file) => {
+        const uploadBlob = await prepareIdUploadBlob(file);
+        const formData = new FormData();
+        formData.append('idType', selectedIdType);
+        formData.append('consent', 'true');
+        formData.append('idImage', uploadBlob, file.name || 'id.jpg');
+        const response = await apiUpload('/identity-verification/id/upload', formData);
+        if (!response || !response.success) {
+          throw new Error(response?.message || 'Failed to scan ID.');
+        }
+        return response;
+      };
+      let res;
+      try {
+        res = await sendImage(selectedIdFile);
+      } catch (error) {
+        const retryOriginal = selectedOriginalIdFile && selectedOriginalIdFile !== selectedIdFile &&
+          /could not read sufficient text/i.test(error.message || '');
+        if (!retryOriginal) throw error;
+        res = await sendImage(selectedOriginalIdFile);
+      }
+      const cropSummary = res?.data;
+      const cropNeedsRetry = selectedOriginalIdFile && selectedOriginalIdFile !== selectedIdFile &&
+        (!cropSummary?.maskedIdNumber || !cropSummary?.dateOfBirth || !cropSummary?.address || cropSummary?.nameMatchResult === 'mismatch');
+      if (cropNeedsRetry) {
+        const originalResponse = await sendImage(selectedOriginalIdFile);
+        const originalSummary = originalResponse?.data;
+        const scoreSummary = (summary) => [
+          Boolean(summary?.extractedName), Boolean(summary?.dateOfBirth),
+          Boolean(summary?.address), Boolean(summary?.maskedIdNumber),
+          summary?.nameMatchResult === 'matched',
+        ].filter(Boolean).length;
+        if (scoreSummary(originalSummary) >= scoreSummary(cropSummary)) res = originalResponse;
+      }
       if (!res || !res.success) {
         throw new Error(res?.message || 'Failed to scan ID.');
       }
@@ -1075,6 +1213,7 @@
   }
 
   async function capturePoseSnapshot(phaseKey) {
+    if (phaseKey !== 'center') return null;
     const video = document.getElementById('iv-camera-video');
     const canvas = document.getElementById('iv-camera-canvas');
     if (!video || !canvas || video.readyState < 2) return null;
@@ -1091,7 +1230,7 @@
     ctx.drawImage(video, 0, 0, cw, ch);
 
     const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.85));
-    if (blob) poseFrames[phaseKey] = blob;
+    if (blob) centerPoseFrame = blob;
     return blob;
   }
 
@@ -1376,15 +1515,8 @@
               updatePosePills();
               await new Promise((r) => setTimeout(r, 160));
               if (mySessionId !== cameraSessionId || wizardStep !== 3) return;
-              const angleBlobs = [
-                poseFrames.center,
-                poseFrames.closer,
-                poseFrames.farther,
-                poseFrames.left,
-                poseFrames.right,
-              ].filter(Boolean);
               stopCamera();
-              submitMultiAngleFaceVerification(angleBlobs);
+              submitFaceVerification(centerPoseFrame);
               return;
             }
           } else {
@@ -1402,10 +1534,10 @@
     scheduleNextInspect();
   }
 
-  async function submitMultiAngleFaceVerification(angleBlobs) {
-    if (!angleBlobs || angleBlobs.length === 0) {
+  async function submitFaceVerification(faceBlob) {
+    if (!faceBlob) {
       wizardStep = 3;
-      renderWizardStep('No clear camera angles were captured. Please try again.');
+      renderWizardStep('No clear front-facing capture was saved. Please try again.');
       return;
     }
 
@@ -1414,9 +1546,7 @@
 
     try {
       const formData = new FormData();
-      angleBlobs.forEach((blob, idx) => {
-        formData.append('faceImages', blob, `angle-${idx + 1}.jpg`);
-      });
+      formData.append('faceImage', faceBlob, 'center.jpg');
       formData.append('poseChecks', JSON.stringify(poseChecks));
 
       const res = await apiUpload('/identity-verification/face/verify', formData);
@@ -1428,9 +1558,9 @@
       if (res.data.faceMatched) {
         hasInProgressAttempt = false;
         maxReachedStep = 5;
+        await Promise.all([refreshOwnStatus(), refreshBadges()]);
         renderSettingsSection();
         wizardStep = 5;
-        await refreshBadges();
         renderWizardStep();
       } else {
         renderSettingsSection();
@@ -1518,7 +1648,7 @@
     const meta = getStatusMeta(v.status);
     const faceComp = v.faceComparison || {};
     const faceLabel = v.faceMatchResult
-      ? `${v.faceMatchResult}${faceComp.similarityScore !== null && faceComp.similarityScore !== undefined ? ` (${Math.round(faceComp.similarityScore * 1000) / 10}% similarity, dist ${faceComp.distance} ≤ ${faceComp.thresholdUsed})` : ''}`
+      ? `${v.faceMatchResult}${faceComp.similarityScore !== null && faceComp.similarityScore !== undefined ? ` (${Math.round(faceComp.similarityScore * 1000) / 10}% face similarity)` : ''}`
       : '—';
 
     const userHeaderHtml = isAdminMode && user
@@ -1534,7 +1664,7 @@
         </div>
         <div class="iv-summary-item">
           <span class="iv-summary-label">Verification Date</span>
-          <span class="iv-summary-val">${esc(formatDisplayDateTime(v.verificationDate))}</span>
+          <span class="iv-summary-val">${esc(formatDisplayDate(v.verificationDate))}</span>
         </div>
         <div class="iv-summary-item">
           <span class="iv-summary-label">ID Type</span>

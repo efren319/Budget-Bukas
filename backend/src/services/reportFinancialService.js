@@ -57,7 +57,7 @@ function extractEventAndItem(row, knownEventsSet = new Set()) {
   const labelCat = (row.type === 'income' ? row.source : row.category) || 'General';
 
   if (row.type === 'expense') {
-    const parts = rawDesc.split(/\s+[—–]\s+/);
+    const parts = rawDesc.split(/\s+[—–-]\s+/);
     if (parts.length >= 2) {
       const eventName = parts[parts.length - 1].trim();
       const itemLabel = parts.slice(0, -1).join(' — ').trim();
@@ -129,7 +129,7 @@ async function getReportMetadata() {
         i.source,
         e.category,
         COALESCE(i.description, e.description) AS description,
-        u.name AS user_name
+        COALESCE(NULLIF(t.created_by_name, ''), u.name, 'Officer') AS user_name
       FROM transactions t
       LEFT JOIN income i ON i.transaction_id = t.id
       LEFT JOIN expenses e ON e.transaction_id = t.id
@@ -147,7 +147,7 @@ async function getReportMetadata() {
   const knownEventsSet = new Set();
   for (const r of allRows) {
     if (r.type === 'expense') {
-      const parts = String(r.description || '').trim().split(/\s+[—–]\s+/);
+      const parts = String(r.description || '').trim().split(/\s+[—–-]\s+/);
       if (parts.length >= 2) {
         const ev = parts[parts.length - 1].trim();
         if (ev) knownEventsSet.add(ev.toLowerCase());
@@ -164,6 +164,7 @@ async function getReportMetadata() {
     const parsed = extractEventAndItem(row, knownEventsSet);
     const isBeginningBalance =
       row.type === 'income' && String(row.source || '').trim().toLowerCase() === 'beginning balance';
+    const openingSplit = isBeginningBalance ? parseOpeningCashSplit(row.description, amt) : null;
 
     if (row.type === 'expense') {
       const cat = row.category || 'Expense';
@@ -191,6 +192,9 @@ async function getReportMetadata() {
       eventName: parsed.eventName,
       itemLabel: parsed.itemLabel,
       isBeginningBalance,
+      openingSplitTracked: Boolean(openingSplit?.tracked),
+      openingCashOnHand: openingSplit?.cashOnHand ?? null,
+      openingCashOnBank: openingSplit?.cashOnBank ?? null,
       recordedBy: row.user_name || 'Officer',
     };
   });
@@ -242,7 +246,7 @@ async function computeCashFlowSnapshot({
       i.source,
       e.category,
       COALESCE(i.description, e.description) AS description,
-      u.name AS user_name
+      COALESCE(NULLIF(t.created_by_name, ''), u.name, 'Officer') AS user_name
     FROM transactions t
     LEFT JOIN income i ON i.transaction_id = t.id
     LEFT JOIN expenses e ON e.transaction_id = t.id
@@ -253,7 +257,7 @@ async function computeCashFlowSnapshot({
   const knownEventsSet = new Set();
   for (const row of allDbRows) {
     if (row.type === 'expense') {
-      const parts = String(row.description || '').trim().split(/\s+[—–]\s+/);
+      const parts = String(row.description || '').trim().split(/\s+[—–-]\s+/);
       if (parts.length >= 2) {
         const ev = parts[parts.length - 1].trim();
         if (ev) knownEventsSet.add(ev.toLowerCase());

@@ -305,6 +305,7 @@ body:has(#page-cashflow-report.active) .content-area {
     margin-top: 0;
     display: flex;
     flex-direction: column;
+    border: 0px solid;
   }
 
   .cf-workspace-grid:has(#cf-step-step1.active) .cf-preview-shell {
@@ -336,7 +337,6 @@ body:has(#page-cashflow-report.active) .content-area {
 
   .cf-workspace-grid:has(#cf-step-step2.active) .cf-preview-viewport {
     height: auto;
-    max-height: calc(100vh - 108px);
     min-height: 0;
     flex: none;
   }

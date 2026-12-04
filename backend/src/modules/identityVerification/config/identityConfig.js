@@ -48,8 +48,8 @@ module.exports = {
   MAX_ID_FILE_BYTES: 5 * 1024 * 1024, // 5 MB
   MAX_FACE_FRAME_BYTES: 2 * 1024 * 1024, // 2 MB
   ALLOWED_IMAGE_MIMES: ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'],
-  // Documented matching thresholds (configurable via env)
-  FACE_MAX_DISTANCE: parsePositiveFloat(process.env.IDENTITY_FACE_MAX_DISTANCE, 0.60),
+  // SFace cosine similarity threshold, matching the ID Scanner reference flow.
+  FACE_MATCH_THRESHOLD: parsePositiveFloat(process.env.IDENTITY_FACE_MATCH_THRESHOLD, 0.363),
   NAME_MIN_SCORE: parsePositiveFloat(process.env.IDENTITY_NAME_MIN_SCORE, 0.75),
 };
 

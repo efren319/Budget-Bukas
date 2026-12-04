@@ -41,6 +41,16 @@ app.get('/api/health', async (req, res) => {
   }
 });
 
+const ensureTransactionCreatorSnapshot = require('./migrations/transactionCreatorSnapshot');
+app.use('/api', async (req, res, next) => {
+  try {
+    await ensureTransactionCreatorSnapshot();
+    next();
+  } catch (error) {
+    next(error);
+  }
+});
+
 // API Routes
 app.use('/api/auth', require('./routes/authRoutes'));
 app.use('/api/users', require('./routes/userRoutes'));

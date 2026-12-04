@@ -416,39 +416,33 @@
 .type-badge.income {
   background: rgba(52,199,89,0.12);
   color: var(--success);
-  border: 1px solid rgba(52,199,89,0.25);
 }
 
 .type-badge.expense {
   background: rgba(255,59,92,0.12);
   color: var(--danger);
-  border: 1px solid rgba(255,59,92,0.25);
 }
 
 /* ── Role badges ── */
 .type-badge.role-admin {
-  background: rgba(212,175,55,0.12);
-  color: var(--gold);
-  border: 1px solid rgba(212,175,55,0.28);
+  background: rgba(212,175,55,0.24);
+  color: #f3d36c;
 }
 
 .type-badge.role-viewer {
   background: rgba(120,130,155,0.12);
   color: #8a93a8;
-  border: 1px solid rgba(120,130,155,0.25);
 }
 
 /* ── Status badges ── */
 .type-badge.status-active {
   background: rgba(52,199,89,0.12);
   color: var(--success);
-  border: 1px solid rgba(52,199,89,0.25);
 }
 
 .type-badge.status-inactive {
   background: rgba(255,59,92,0.12);
   color: var(--danger);
-  border: 1px solid rgba(255,59,92,0.25);
 }
 
 .type-badge.status-new {
@@ -1231,8 +1225,8 @@ td.empty-state {
   height: 42px;
   padding: 0 16px;
   border-radius: 8px;
-  background: var(--bg-input);
-  border: 1px solid var(--border-color);
+  background: rgba(0, 0, 0, 0);
+  border: rgba(0, 0, 0, 0);
   color: var(--text-secondary);
   font-size: 0.85rem;
   font-weight: 600;
@@ -1407,6 +1401,18 @@ td.empty-state {
 
 .page.selection-mode .data-table tbody tr {
   cursor: pointer;
+}
+
+.page.selection-mode #records-table tbody,
+.page.selection-mode #records-table tbody *,
+.page.selection-mode #admin-users-table tbody,
+.page.selection-mode #admin-users-table tbody *,
+.page.selection-mode #admin-users-cards,
+.page.selection-mode #admin-users-cards *,
+#cf-picker-table tbody,
+#cf-picker-table tbody * {
+  -webkit-user-select: none;
+  user-select: none;
 }
 
 .page.selection-mode .data-table tbody tr.row-selected,
@@ -2487,6 +2493,74 @@ body:has(.iv-modal-overlay.active, #force-password-modal.active, #confirm-modal.
   -webkit-backdrop-filter: none !important;
 }
 
+/* Keep mobile admin pagination below the member cards. */
+@media (max-width: 768px) {
+  #page-admin .admin-table-wrapper {
+    height: auto;
+    padding-bottom: 0;
+  }
+
+  #page-admin .admin-table-wrapper > .pagination-container {
+    position: static;
+    margin: 16px 0 0;
+    padding: 0;
+    flex: 0 0 auto;
+  }
+
+  .admin-user-card-top {
+    align-items: center;
+  }
+
+  .admin-user-card-menu {
+    flex: 0 0 auto;
+  }
+
+  .admin-user-card:has(.admin-user-card-menu.active) {
+    position: relative;
+    z-index: 5;
+  }
+
+  .admin-user-card-menu .kebab-dropdown {
+    top: calc(100% + 6px);
+    right: 0;
+    transform: translateY(-6px) scale(0.96);
+  }
+
+  .admin-user-card-menu.active .kebab-dropdown {
+    top: calc(100% + 6px);
+    right: 0;
+    transform: translateY(0) scale(1);
+  }
+
+  .admin-user-status-dot {
+    position: absolute;
+    top: -3px;
+    right: -3px;
+    z-index: 1;
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    flex: 0 0 8px;
+    border-radius: 50%;
+  }
+
+  .admin-user-detail-item:last-child .admin-user-detail-badges {
+    position: relative;
+    display: inline-flex;
+    width: max-content;
+    padding: 0 3px 3px 0;
+  }
+
+  .admin-user-status-dot.is-active {
+    background: #2ecc71;
+    box-shadow: 0 0 8px rgba(46, 204, 113, 0.7);
+  }
+
+  .admin-user-status-dot.is-inactive {
+    background: #8a8a8a;
+  }
+}
+
 /* Keep only the topmost active modal's darken/blur backdrop visible when modals stack */
 .modal-overlay.active:has(~ .modal-overlay.active),
 body:has(#iv-modals-host .modal-overlay.active, .avatar-lightbox.active, .avatar-crop-modal.active, .cf-preview-modal.open) > .modal-overlay.active:not(#force-password-modal),
@@ -2495,4 +2569,77 @@ body:has(.cf-preview-modal.open) .modal-overlay.active:not(#force-password-modal
   background: transparent !important;
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
+}
+
+/* Keep Edit User dropdowns above the modal instead of clipping them inside it. */
+#admin-user-modal .modal,
+#admin-user-modal .modal-body {
+  overflow: visible;
+}
+
+#admin-user-modal .custom-dropdown.active {
+  z-index: 1100;
+}
+
+#admin-user-modal .dropdown-menu {
+  z-index: 1200;
+}
+
+@media (max-width: 768px) {
+  #admin-user-modal .modal {
+    max-height: none;
+  }
+
+  #admin-user-modal .modal-header,
+  #admin-user-modal .modal-body {
+    padding: 12px 16px;
+  }
+
+  #admin-user-modal .form-group {
+    margin-bottom: 8px;
+  }
+
+  #admin-user-modal .form-group label {
+    margin-top: 4px;
+    margin-bottom: 4px;
+  }
+
+  #admin-user-modal .form-group input,
+  #admin-user-modal .dropdown-trigger {
+    padding: 10px 14px;
+  }
+
+  #admin-user-modal .modal-actions {
+    margin-top: 10px;
+    padding-top: 10px;
+  }
+}
+
+@media (max-width: 768px) {
+  #page-records .records-filters {
+    flex-direction: column;
+    align-items: stretch !important;
+  }
+
+  #page-records .records-filters > div:first-child {
+    display: grid !important;
+    grid-template-columns: minmax(0, 1fr);
+    width: 100%;
+    min-width: 0;
+    gap: 10px;
+  }
+
+  #page-records .records-filters .cf-picker-search,
+  #page-records .records-filters #records-group-popover-wrap,
+  #page-records .records-filters #filter-type-dropdown,
+  #page-records .records-filters .rec-date-dropdown {
+    width: 100% !important;
+    max-width: none !important;
+    min-width: 0;
+  }
+
+  #page-records .records-filters #filter-type-trigger {
+    width: 100%;
+    justify-content: flex-start;
+  }
 }

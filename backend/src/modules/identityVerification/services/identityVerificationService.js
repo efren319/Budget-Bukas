@@ -11,7 +11,7 @@ const {
   SUPPORTED_IDS,
   DISCLAIMER_TEXT,
   PRIVACY_NOTICE,
-  FACE_MAX_DISTANCE,
+  FACE_MATCH_THRESHOLD,
 } = require('../config/identityConfig');
 const {
   encryptText,
@@ -31,65 +31,15 @@ const {
 const { getAdapter } = require('../adapters/idAdapterRegistry');
 const {
   ensureInspectModelsLoaded,
-  ensureModelsLoaded,
-  extractIdFaceDescriptor,
   inspectLiveFrame,
   compareIdAndLiveFace,
 } = require('./faceMatchingService');
 
 let schemaReadyPromise = null;
 
-// Transient in-memory ID face descriptor cache for active Step 1->4 sessions only (never persisted)
-const ID_DESC_CACHE_TTL_MS = 15 * 60 * 1000;
-const ID_DESC_CACHE_MAX = 40;
-const idDescriptorCache = new Map();
-
-function pruneIdDescriptorCache() {
-  const now = Date.now();
-  for (const [key, entry] of idDescriptorCache.entries()) {
-    if (entry.expiresAt <= now) {
-      if (entry.descriptor?.fill) entry.descriptor.fill(0);
-      idDescriptorCache.delete(key);
-    }
-  }
-  while (idDescriptorCache.size > ID_DESC_CACHE_MAX) {
-    const oldestKey = idDescriptorCache.keys().next().value;
-    const oldest = idDescriptorCache.get(oldestKey);
-    if (oldest?.descriptor?.fill) oldest.descriptor.fill(0);
-    idDescriptorCache.delete(oldestKey);
-  }
-}
-
-function clearUserIdDescriptorCache(userId) {
-  const prefix = `${userId}:`;
-  for (const [key, entry] of idDescriptorCache.entries()) {
-    if (key.startsWith(prefix)) {
-      if (entry.descriptor?.fill) entry.descriptor.fill(0);
-      idDescriptorCache.delete(key);
-    }
-  }
-}
-
-function storeIdDescriptorInCache(userId, sha256, descriptor) {
-  if (!descriptor || descriptor.length !== 128) return;
-  clearUserIdDescriptorCache(userId);
-  pruneIdDescriptorCache();
-  idDescriptorCache.set(`${userId}:${sha256}`, {
-    descriptor: new Float32Array(descriptor),
-    expiresAt: Date.now() + ID_DESC_CACHE_TTL_MS,
-  });
-}
-
-function getCachedIdDescriptor(userId, sha256) {
-  pruneIdDescriptorCache();
-  const entry = idDescriptorCache.get(`${userId}:${sha256}`);
-  if (!entry) return null;
-  return entry.descriptor;
-}
-
 function warmVerificationEngines() {
   if (!isIdentityVerificationEnabled()) return;
-  ensureModelsLoaded().catch(() => {});
+  ensureInspectModelsLoaded().catch(() => {});
   warmOcrWorker().catch(() => {});
 }
 
@@ -287,7 +237,7 @@ function formatVerificationSummary(row, latestFace = null, hasDocument = false) 
           timestamp: latestFace.verification_timestamp,
         }
       : null,
-    verificationDate: row.verification_date || null,
+    verificationDate: row.verification_date_only || row.verification_date || null,
     hasDocument: Boolean(hasDocument),
     disclaimer: DISCLAIMER_TEXT,
     privacyNotice: PRIVACY_NOTICE,
@@ -297,7 +247,7 @@ function formatVerificationSummary(row, latestFace = null, hasDocument = false) 
 async function getVerificationDetailsForUser(userId) {
   await ensureIdentityVerificationSchema();
   const [rows] = await pool.query(
-    'SELECT * FROM identity_verifications WHERE user_id = ? LIMIT 1',
+    'SELECT *, verification_date::date AS verification_date_only FROM identity_verifications WHERE user_id = ? LIMIT 1',
     [userId]
   );
   if (!rows || rows.length === 0) {
@@ -327,7 +277,7 @@ async function getVerificationDetailsForUser(userId) {
 async function getVerifiedBadgesMap() {
   await ensureIdentityVerificationSchema();
   const [rows] = await pool.query(`
-    SELECT user_id, verification_date
+    SELECT user_id, verification_date::date AS verification_date
     FROM identity_verifications
     WHERE verification_status = 'verified'
   `);
@@ -342,8 +292,7 @@ async function getVerifiedBadgesMap() {
 }
 
 /**
- * Step 1–2: Validate consent, ID type, image readability, ID portrait face presence,
- * OCR field extraction, and account name matching.
+ * Step 1–2: Validate consent and image readability, extract ID fields, and match the account name.
  */
 async function processIdUpload({ userId, accountName, idType, fileBuffer, mimeType, consent }) {
   await ensureIdentityVerificationSchema();
@@ -377,61 +326,31 @@ async function processIdUpload({ userId, accountName, idType, fileBuffer, mimeTy
     throw err;
   }
 
-  // Run OCR (worker thread) and ID portrait face extraction (main WASM thread) concurrently cleanly
-  const [ocrOutcome, faceOutcome] = await Promise.allSettled([
-    runTesseractOcr(fileBuffer, { adapter, accountName }),
-    extractIdFaceDescriptor(fileBuffer),
-  ]);
-
-  let idFaceCheck = faceOutcome.status === 'fulfilled' ? faceOutcome.value : null;
-  let idFaceCopy = null;
-  try {
-    if (ocrOutcome.status === 'rejected') {
-      throw ocrOutcome.reason;
-    }
-    const ocr = ocrOutcome.value;
-    if (ocr.charCount < 12) {
-      const err = new Error(
-        'Could not read sufficient text from the uploaded ID image. Please ensure the front of the ID is clear, flat, and well-lit.'
-      );
-      err.status = 422;
-      throw err;
-    }
-
-    const unsupportedDoc = detectUnsupportedDocument(ocr.text);
-    if (unsupportedDoc) {
-      const err = new Error(
-        `Unsupported ID detected (${unsupportedDoc}). Currently, only Philippine National ID (PhilSys ID) and Philippine Driver's License are supported.`
-      );
-      err.status = 422;
-      throw err;
-    }
-
-    const parsed = adapter.parse(ocr);
-    if (!parsed.ok) {
-      const err = new Error(parsed.message);
-      err.status = 422;
-      throw err;
-    }
-
-    if (faceOutcome.status === 'rejected') {
-      throw faceOutcome.reason;
-    }
-    if (!idFaceCheck || !idFaceCheck.ok) {
-      const err = new Error(idFaceCheck?.reason || 'No usable face photograph was detected on the uploaded ID.');
-      err.status = 422;
-      throw err;
-    }
-
-    if (idFaceCheck.descriptor) {
-      idFaceCopy = new Float32Array(idFaceCheck.descriptor);
-    }
-
-    var extracted = parsed.extracted || {};
-    var ocrResultData = ocr;
-  } finally {
-    if (idFaceCheck?.descriptor?.fill) idFaceCheck.descriptor.fill(0);
+  const ocrResultData = await runTesseractOcr(fileBuffer, { adapter, accountName });
+  if (ocrResultData.charCount < 12) {
+    const err = new Error(
+      'Could not read sufficient text from the uploaded ID image. Please ensure the front of the ID is clear, flat, and well-lit.'
+    );
+    err.status = 422;
+    throw err;
   }
+
+  const unsupportedDoc = detectUnsupportedDocument(ocrResultData.text);
+  if (unsupportedDoc) {
+    const err = new Error(
+      `Unsupported ID detected (${unsupportedDoc}). Currently, only Philippine National ID (PhilSys ID) and Philippine Driver's License are supported.`
+    );
+    err.status = 422;
+    throw err;
+  }
+
+  const parsed = adapter.parse(ocrResultData);
+  if (!parsed.ok) {
+    const err = new Error(parsed.message);
+    err.status = 422;
+    throw err;
+  }
+  const extracted = parsed.extracted || {};
 
   const nameMatch = compareAccountNames(accountName, extracted.fullName);
 
@@ -455,16 +374,7 @@ async function processIdUpload({ userId, accountName, idType, fileBuffer, mimeTy
       address: Boolean(extracted.address),
       idNumber: Boolean(maskedId),
     },
-    idFaceDetected: true,
-    idFaceConfidence: idFaceCheck.confidence,
   };
-
-  if (nameMatch.matched && idFaceCopy) {
-    storeIdDescriptorInCache(userId, sha256, idFaceCopy);
-  } else {
-    clearUserIdDescriptorCache(userId);
-  }
-  if (idFaceCopy?.fill) idFaceCopy.fill(0);
 
   const conn = await pool.getConnection();
   let verificationId;
@@ -553,10 +463,6 @@ async function processIdUpload({ userId, accountName, idType, fileBuffer, mimeTy
     conn.release();
   }
 
-  if (nameMatch.matched) {
-    ensureModelsLoaded().catch(() => {});
-  }
-
   const summary = await getVerificationDetailsForUser(userId);
   return {
     ...summary,
@@ -602,7 +508,7 @@ async function verifyLiveFace({ userId, liveImageBuffer = null, liveImageBuffers
   }
 
   const [docRows] = await pool.query(
-    "SELECT encrypted_blob, sha256_hash FROM identity_documents WHERE verification_id = ? AND document_type = 'id_front' ORDER BY upload_date DESC, id DESC LIMIT 1",
+    "SELECT encrypted_blob FROM identity_documents WHERE verification_id = ? AND document_type = 'id_front' ORDER BY upload_date DESC, id DESC LIMIT 1",
     [verif.id]
   );
   if (!docRows.length) {
@@ -614,17 +520,14 @@ async function verifyLiveFace({ userId, liveImageBuffer = null, liveImageBuffers
   let idBuffer = null;
   let comparison = null;
   try {
-    const cachedIdDescriptor = getCachedIdDescriptor(userId, docRows[0].sha256_hash);
-    if (!cachedIdDescriptor) {
-      idBuffer = decryptBuffer(docRows[0].encrypted_blob);
-      if (!idBuffer) {
-        const err = new Error('Stored ID image could not be decrypted. Please re-upload your ID.');
-        err.status = 500;
-        throw err;
-      }
+    idBuffer = decryptBuffer(docRows[0].encrypted_blob);
+    if (!idBuffer) {
+      const err = new Error('Stored ID image could not be decrypted. Please re-upload your ID.');
+      err.status = 500;
+      throw err;
     }
 
-    comparison = await compareIdAndLiveFace(idBuffer, candidateBuffers, FACE_MAX_DISTANCE, { cachedIdDescriptor });
+    comparison = await compareIdAndLiveFace(idBuffer, candidateBuffers, FACE_MATCH_THRESHOLD);
   } finally {
     if (Buffer.isBuffer(idBuffer)) idBuffer.fill(0);
     for (const buf of candidateBuffers) {
@@ -657,7 +560,6 @@ async function verifyLiveFace({ userId, liveImageBuffer = null, liveImageBuffers
   );
 
   if (comparison.ok && comparison.matched) {
-    clearUserIdDescriptorCache(userId);
     await pool.query(
       `UPDATE identity_verifications
        SET verification_status = 'verified',
@@ -691,7 +593,6 @@ async function verifyLiveFace({ userId, liveImageBuffer = null, liveImageBuffers
  */
 async function removeVerificationForUser({ userId, abandonOnly = false }) {
   await ensureIdentityVerificationSchema();
-  if (!abandonOnly) clearUserIdDescriptorCache(userId);
 
   const conn = await pool.getConnection();
   let verificationId = null;
@@ -710,7 +611,6 @@ async function removeVerificationForUser({ userId, abandonOnly = false }) {
       return { existed: false, summary: await getVerificationDetailsForUser(userId) };
     }
     verificationId = rows[0].id;
-    clearUserIdDescriptorCache(userId);
 
     // Delete stored ID document images and face comparison results per retention policy
     await conn.query('DELETE FROM identity_documents WHERE verification_id = ?', [verificationId]);

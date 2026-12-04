@@ -1,19 +1,24 @@
 // ============================================
 // Face Detection & Matching Service
-// Uses TensorFlow.js WASM + @vladmandic/face-api locally in Node.js (zero external API).
-// Strictly compares live camera capture against the face on the uploaded government ID.
+// Uses YuNet and SFace from the ID Scanner reference through a small OpenCV worker.
+// TensorFlow.js remains for lightweight live camera guidance only.
 // Never compares against profile avatars and never persists raw face captures/embeddings.
 // ============================================
+const fs = require('fs');
 const path = require('path');
+const { spawn } = require('child_process');
 const sharp = require('sharp');
-const { FACE_MAX_DISTANCE } = require('../config/identityConfig');
+const { FACE_MATCH_THRESHOLD } = require('../config/identityConfig');
 
 const BACKEND_ROOT = path.resolve(__dirname, '../../../../');
 const MODEL_DIR = path.join(BACKEND_ROOT, 'node_modules/@vladmandic/face-api/model');
 const WASM_DIR = path.join(BACKEND_ROOT, 'node_modules/@tensorflow/tfjs-backend-wasm/dist/') + path.sep;
+const FACE_WORKER_PATH = path.join(__dirname, '../workers/sface_worker.py');
+const YUNET_MODEL_PATH = path.join(BACKEND_ROOT, 'models/face_detection_yunet_2023mar.onnx');
+const SFACE_MODEL_PATH = path.join(BACKEND_ROOT, 'models/face_recognition_sface_2021dec.onnx');
+const PYTHON_PATH = process.env.IDENTITY_FACE_PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
 
 let inspectInitPromise = null;
-let fullInitPromise = null;
 let faceapi = null;
 let tf = null;
 
@@ -38,94 +43,53 @@ async function ensureInspectModelsLoaded() {
   return inspectInitPromise;
 }
 
-async function ensureModelsLoaded() {
-  if (fullInitPromise) return fullInitPromise;
-  fullInitPromise = (async () => {
-    await ensureInspectModelsLoaded();
-    await Promise.all([
-      faceapi.nets.ssdMobilenetv1.loadFromDisk(MODEL_DIR),
-      faceapi.nets.faceRecognitionNet.loadFromDisk(MODEL_DIR),
-    ]);
-  })().catch((err) => {
-    fullInitPromise = null;
-    throw err;
-  });
-  return fullInitPromise;
+function createFacePairInput(idImageBuffer, liveImageBuffer) {
+  // Two 32-bit lengths let one Python process receive and compare both images.
+  const header = Buffer.allocUnsafe(8);
+  header.writeUInt32LE(idImageBuffer.length, 0);
+  header.writeUInt32LE(liveImageBuffer.length, 4);
+  return Buffer.concat([header, idImageBuffer, liveImageBuffer]);
 }
 
-async function bufferToRgbTensor(imageBuffer, { maxWidth = 900, minWidth = null, normalizeContrast = false } = {}) {
-  let img = sharp(imageBuffer).rotate();
-  const meta = await img.metadata();
-  const w = meta.width || 0;
-  const h = meta.height || 0;
-  if (w < 60 || h < 60) {
-    throw new Error('Image dimensions are too small for face detection.');
-  }
-
-  if (minWidth && w < minWidth) {
-    img = img.resize({ width: minWidth, fit: 'inside', withoutEnlargement: false });
-  } else if (w > maxWidth) {
-    img = img.resize({ width: maxWidth, fit: 'inside', withoutEnlargement: true });
-  }
-
-  if (normalizeContrast) {
-    img = img.normalize();
-  }
-
-  const { data, info } = await img.removeAlpha().raw().toBuffer({ resolveWithObject: true });
-  const tensor = tf.tensor3d(new Int32Array(data), [info.height, info.width, 3], 'int32');
-  return { tensor, width: info.width, height: info.height };
-}
-
-/**
- * Extract 128-d face descriptor from the photograph on the uploaded government ID.
- * Uses multiple detection sensitivity passes to handle small or card-cropped ID portraits.
- */
-async function extractIdFaceDescriptor(idImageBuffer) {
-  await ensureModelsLoaded();
-
-  const passes = [
-    { maxWidth: 880, minWidth: 540, normalizeContrast: false, detector: 'ssd', minConfidence: 0.36 },
-    { maxWidth: 1120, minWidth: 820, normalizeContrast: true, detector: 'ssd', minConfidence: 0.25 },
-    { maxWidth: 960, minWidth: 680, normalizeContrast: true, detector: 'tiny', scoreThreshold: 0.30 },
-  ];
-
-  for (const pass of passes) {
-    const { tensor } = await bufferToRgbTensor(idImageBuffer, pass);
-    try {
-      const options = pass.detector === 'ssd'
-        ? new faceapi.SsdMobilenetv1Options({ minConfidence: pass.minConfidence })
-        : new faceapi.TinyFaceDetectorOptions({ inputSize: 384, scoreThreshold: pass.scoreThreshold });
-
-      const detections = await faceapi
-        .detectAllFaces(tensor, options)
-        .withFaceLandmarks(true)
-        .withFaceDescriptors();
-
-      if (detections && detections.length > 0) {
-        // Pick the largest prominent portrait face on the ID card
-        const primary = [...detections].sort(
-          (a, b) => (b.detection.box.width * b.detection.box.height) - (a.detection.box.width * a.detection.box.height)
-        )[0];
-        return {
-          ok: true,
-          descriptor: primary.descriptor,
-          confidence: Math.round(primary.detection.score * 1000) / 1000,
-          box: {
-            width: Math.round(primary.detection.box.width),
-            height: Math.round(primary.detection.box.height),
-          },
-        };
-      }
-    } finally {
-      tensor.dispose();
+function compareWithSFaceWorker(imagePairBuffer) {
+  return new Promise((resolve, reject) => {
+    if (!fs.existsSync(FACE_WORKER_PATH) || !fs.existsSync(YUNET_MODEL_PATH) || !fs.existsSync(SFACE_MODEL_PATH)) {
+      reject(new Error('YuNet/SFace model files are missing from backend/models.'));
+      return;
     }
-  }
 
-  return {
-    ok: false,
-    reason: 'No usable face photograph was detected on the uploaded ID. Please upload a clear, well-lit image of the front of your ID.',
-  };
+    const worker = spawn(PYTHON_PATH, [FACE_WORKER_PATH, YUNET_MODEL_PATH, SFACE_MODEL_PATH], {
+      windowsHide: true,
+      stdio: ['pipe', 'pipe', 'ignore'],
+    });
+    let output = '';
+    const timeout = setTimeout(() => worker.kill(), 30_000);
+
+    worker.stdout.setEncoding('utf8');
+    worker.stdout.on('data', (chunk) => { output += chunk; });
+    worker.on('error', () => {
+      clearTimeout(timeout);
+      reject(new Error('SFace could not start. Install OpenCV with `python -m pip install -r backend/requirements-face.txt`.'));
+    });
+    worker.on('close', (code) => {
+      clearTimeout(timeout);
+      const responseLine = output.trim().split(/\r?\n/).pop();
+      let result;
+      try {
+        result = JSON.parse(responseLine || '');
+      } catch {
+        reject(new Error('SFace could not process the image.'));
+        return;
+      }
+      if (code !== 0 && result.ok) {
+        reject(new Error('SFace could not process the image.'));
+        return;
+      }
+      resolve(result);
+    });
+    worker.stdin.on('error', () => {});
+    worker.stdin.end(imagePairBuffer);
+  });
 }
 
 function inspectRgbBufferLighting(data, pixelCount) {
@@ -146,217 +110,61 @@ function inspectRgbBufferLighting(data, pixelCount) {
 }
 
 /**
- * Extract 128-d face descriptor from a live webcam capture and validate usability.
- * Uses SSD MobileNet first (~420px) for accurate multi-face detection and descriptor quality,
- * with TinyFaceDetector fallback if no face is returned at default threshold.
+ * Compare the straight-ahead live capture against the uploaded ID portrait.
+ * Other pose captures support the guided liveness flow but are not used as alternate match attempts.
  */
-async function extractLiveFaceDescriptor(liveBuffer) {
-  await ensureModelsLoaded();
-
-  const img = sharp(liveBuffer).rotate();
-  const meta = await img.metadata();
-  const rawW = meta.width || 0;
-  const rawH = meta.height || 0;
-  if (rawW < 60 || rawH < 60) {
-    throw new Error('Image dimensions are too small for face detection.');
-  }
-  const resized = rawW > 420 ? img.resize({ width: 420, fit: 'inside', withoutEnlargement: true }) : img;
-  const { data, info } = await resized.removeAlpha().raw().toBuffer({ resolveWithObject: true });
-
-  const width = info.width;
-  const height = info.height;
-  const { meanLum, stdevLum } = inspectRgbBufferLighting(data, width * height);
-  if (meanLum < 30 || stdevLum < 10) {
+async function compareIdAndLiveFace(idImageBuffer, liveImageInput, threshold = FACE_MATCH_THRESHOLD) {
+  const frontalCapture = (Array.isArray(liveImageInput) ? liveImageInput : [liveImageInput]).find(Boolean);
+  if (!frontalCapture) {
     return {
       ok: false,
-      reason: 'Camera capture is too dark or unclear. Please ensure sufficient lighting and keep your face visible.',
+      comparisonResult: 'rejected',
+      distance: null,
+      similarityScore: null,
+      thresholdUsed: threshold,
+      failureReason: 'No straight-ahead face capture was provided. Please repeat face capture.',
     };
   }
 
-  const tensor = tf.tensor3d(new Int32Array(data), [height, width, 3], 'int32');
+  const imagePair = createFacePairInput(idImageBuffer, frontalCapture);
+  let result;
   try {
-    let detections = await faceapi
-      .detectAllFaces(tensor, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.36 }))
-      .withFaceLandmarks(true)
-      .withFaceDescriptors();
-
-    if (!detections || detections.length === 0) {
-      detections = await faceapi
-        .detectAllFaces(tensor, new faceapi.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.35 }))
-        .withFaceLandmarks(true)
-        .withFaceDescriptors();
-    }
-
-    if (!detections || detections.length === 0) {
-      return {
-        ok: false,
-        reason: 'No face detected in the camera capture. Please keep your entire face centered and clearly visible.',
-      };
-    }
-
-    if (detections.length > 1) {
-      return {
-        ok: false,
-        multiFace: true,
-        reason: 'Multiple faces detected in the camera frame. Please ensure only your face is visible before capturing.',
-      };
-    }
-
-    const det = detections[0];
-    const box = det.detection.box;
-    const faceRatio = box.height / height;
-
-    if (box.width < 32 || faceRatio < 0.14) {
-      return {
-        ok: false,
-        reason: 'Your face is too far from the camera. Please move closer and try again.',
-      };
-    }
-    if (faceRatio > 0.90) {
-      return {
-        ok: false,
-        reason: 'Your face is too close or partially cropped. Please move slightly farther away and keep your entire face visible.',
-      };
-    }
-
-    // Margin check to ensure face is not cut off at frame edges
-    if (box.x < 2 || box.y < 2 || box.x + box.width > width - 2 || box.y + box.height > height - 2) {
-      return {
-        ok: false,
-        reason: 'Part of your face is cut off at the frame edge. Please center your entire face inside the guide.',
-      };
-    }
-
-    return {
-      ok: true,
-      descriptor: det.descriptor,
-      confidence: Math.round(det.detection.score * 1000) / 1000,
-    };
+    result = await compareWithSFaceWorker(imagePair);
   } finally {
-    tensor.dispose();
+    imagePair.fill(0);
   }
-}
 
-function buildNormalizedCentroidDescriptor(descriptors) {
-  if (!descriptors.length) return null;
-  if (descriptors.length === 1) return descriptors[0];
-  const dim = descriptors[0].length;
-  const mean = new Float32Array(dim);
-  for (const d of descriptors) {
-    for (let i = 0; i < dim; i += 1) mean[i] += d[i];
-  }
-  let normSq = 0;
-  for (let i = 0; i < dim; i += 1) {
-    mean[i] /= descriptors.length;
-    normSq += mean[i] * mean[i];
-  }
-  const norm = Math.sqrt(normSq) || 1;
-  for (let i = 0; i < dim; i += 1) mean[i] /= norm;
-  return mean;
-}
-
-/**
- * Compare live webcam capture(s) across captured angles strictly against uploaded ID photograph.
- * Reuses transient in-memory ID descriptor when provided and zeroes descriptors immediately after evaluation.
- */
-async function compareIdAndLiveFace(idImageBuffer, liveImageInput, maxDistance = FACE_MAX_DISTANCE, { cachedIdDescriptor = null } = {}) {
-  let idResult = null;
-  const liveDescriptors = [];
-
-  try {
-    if (cachedIdDescriptor && cachedIdDescriptor.length === 128) {
-      await ensureModelsLoaded();
-      idResult = { ok: true, descriptor: new Float32Array(cachedIdDescriptor) };
-    } else {
-      idResult = await extractIdFaceDescriptor(idImageBuffer);
-      if (!idResult.ok) {
-        return {
-          ok: false,
-          comparisonResult: 'rejected',
-          distance: null,
-          similarityScore: null,
-          thresholdUsed: maxDistance,
-          failureReason: idResult.reason,
-        };
-      }
-    }
-
-    const buffers = (Array.isArray(liveImageInput) ? liveImageInput : [liveImageInput]).filter(Boolean).slice(0, 6);
-    let firstFailureReason = null;
-    const angleDistances = [];
-
-    for (const buf of buffers) {
-      const liveRes = await extractLiveFaceDescriptor(buf);
-      if (liveRes.multiFace) {
-        return {
-          ok: false,
-          comparisonResult: 'rejected',
-          distance: null,
-          similarityScore: null,
-          thresholdUsed: maxDistance,
-          failureReason: liveRes.reason,
-        };
-      }
-      if (liveRes.ok && liveRes.descriptor) {
-        liveDescriptors.push(liveRes.descriptor);
-        angleDistances.push(faceapi.euclideanDistance(idResult.descriptor, liveRes.descriptor));
-
-        // Fast-exit with high accuracy once >= 2 primary frontal captures match comfortably inside threshold
-        if (liveDescriptors.length >= 2) {
-          const centroid = buildNormalizedCentroidDescriptor(liveDescriptors);
-          const centroidDist = faceapi.euclideanDistance(idResult.descriptor, centroid);
-          const bestSoFar = Math.min(...angleDistances);
-          if (Math.min(centroidDist, bestSoFar) <= maxDistance * 0.90) {
-            break;
-          }
-        }
-      } else if (!firstFailureReason) {
-        firstFailureReason = liveRes.reason;
-      }
-    }
-
-    if (liveDescriptors.length === 0) {
-      return {
-        ok: false,
-        comparisonResult: 'rejected',
-        distance: null,
-        similarityScore: null,
-        thresholdUsed: maxDistance,
-        failureReason: firstFailureReason || 'No usable face captured. Please try again with good lighting.',
-      };
-    }
-
-    const centroid = buildNormalizedCentroidDescriptor(liveDescriptors);
-    const centroidDist = faceapi.euclideanDistance(idResult.descriptor, centroid);
-    const bestAngleDist = Math.min(...angleDistances);
-    const rawDistance = Math.min(centroidDist, bestAngleDist);
-    const distance = Math.round(rawDistance * 10000) / 10000;
-    const similarityScore = Math.round(Math.max(0, Math.min(1, 1 - rawDistance / 1.2)) * 10000) / 10000;
-    const matched = distance <= maxDistance;
-
+  if (!result.ok || !Number.isFinite(Number(result.similarity))) {
     return {
-      ok: true,
-      matched,
-      anglesEvaluated: liveDescriptors.length,
-      comparisonResult: matched ? 'passed' : 'failed',
-      distance,
-      similarityScore,
-      thresholdUsed: maxDistance,
-      failureReason: matched
-        ? null
-        : `Live captures did not sufficiently match the ID photograph (distance ${distance.toFixed(3)} exceeded threshold ${maxDistance.toFixed(2)}). Please try again with clearer lighting.`,
+      ok: false,
+      comparisonResult: 'rejected',
+      distance: null,
+      similarityScore: null,
+      thresholdUsed: threshold,
+      failureReason: result.reason || 'Face comparison could not be completed. Please try again.',
     };
-  } finally {
-    if (idResult?.descriptor?.fill) idResult.descriptor.fill(0);
-    for (const d of liveDescriptors) {
-      if (d?.fill) d.fill(0);
-    }
   }
+
+  const rawSimilarity = Math.max(-1, Math.min(1, Number(result.similarity)));
+  const similarityScore = Math.round(Math.max(0, rawSimilarity) * 10000) / 10000;
+  const matched = rawSimilarity >= threshold;
+  return {
+    ok: true,
+    matched,
+    anglesEvaluated: 1,
+    comparisonResult: matched ? 'passed' : 'failed',
+    distance: null,
+    similarityScore,
+    thresholdUsed: threshold,
+    failureReason: matched
+      ? null
+      : `Face similarity ${(similarityScore * 100).toFixed(1)}% is below the ${(threshold * 100).toFixed(1)}% match level.`,
+  };
 }
 
 /**
  * Lightweight (~6-12ms WASM) live webcam frame inspection for real-time Step 3 pose & distance guidance.
- * Uses only TinyFaceDetector (+ TinyLandmark when pose needs yaw), never loading full 15MB matching models.
+ * Uses only the small TinyFaceDetector and TinyLandmark models for live guidance.
  */
 async function inspectLiveFrame(frameBuffer, { skipLandmarks = false } = {}) {
   await ensureInspectModelsLoaded();
@@ -454,9 +262,6 @@ async function inspectLiveFrame(frameBuffer, { skipLandmarks = false } = {}) {
 
 module.exports = {
   ensureInspectModelsLoaded,
-  ensureModelsLoaded,
-  extractIdFaceDescriptor,
-  extractLiveFaceDescriptor,
   inspectLiveFrame,
   compareIdAndLiveFace,
 };

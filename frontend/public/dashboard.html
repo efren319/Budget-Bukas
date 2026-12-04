@@ -80,7 +80,7 @@
   <link rel="stylesheet" href="css/variables.css">
   <link rel="stylesheet" href="css/base.css?v=2.1">
   <link rel="stylesheet" href="css/layout.css?v=2.1">
-  <link rel="stylesheet" href="css/components.css?v=2.7">
+  <link rel="stylesheet" href="css/components.css?v=2.13">
   <link rel="stylesheet" href="css/dashboard.css?v=3.10">
   <link rel="stylesheet" href="css/financial-activity.css?v=1.8">
   <link rel="stylesheet" href="css/animations.css?v=2.1">
@@ -1403,7 +1403,7 @@
                   <div class="password-fields-grid" style="display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-lg);">
                     <div class="form-group">
                       <label for="settings-current-pw">Current Password</label>
-                      <input type="password" id="settings-current-pw" autocomplete="current-password" placeholder="••••••••">
+                      <input type="password" id="settings-current-pw" autocomplete="off" placeholder="Enter your current password" value="">
                     </div>
                     <div class="form-group">
                       <label for="settings-new-pw">New Password</label>
@@ -1513,8 +1513,9 @@
                   <i data-lucide="search"></i>
                 </div>
                 <div class="dropdown-options" id="admin-user-position-options">
-                  <div class="dropdown-item" data-value="Governor">Governor</div>
                   <div class="dropdown-item" data-value="President">President</div>
+                  <div class="dropdown-item" data-value="Governor">Governor</div>
+                  <div class="dropdown-item" data-value="Adviser">Adviser</div>
                   <div class="dropdown-item" data-value="Vice President for Internal Affairs">Vice President for Internal Affairs</div>
                   <div class="dropdown-item" data-value="Vice President for External Affairs">Vice President for External Affairs</div>
                   <div class="dropdown-item" data-value="General Secretary">General Secretary</div>
@@ -1534,6 +1535,8 @@
                   <div class="dropdown-item" data-value="DRRM Committee Member">DRRM Committee Member</div>
                   <div class="dropdown-item" data-value="Technical Head Committee">Technical Head Committee</div>
                   <div class="dropdown-item" data-value="Technical Committee Member">Technical Committee Member</div>
+                  <div class="dropdown-item" data-value="Member">Member</div>
+                  <div class="dropdown-item" data-value="Developer">Developer</div>
                 </div>
               </div>
               <input type="hidden" id="admin-user-position" required>
@@ -1739,19 +1742,19 @@
 
   <!-- Scripts -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/cropperjs/1.6.2/cropper.min.js"></script>
-  <script src="js/config.js"></script>
+  <script src="js/config.js?v=2.1"></script>
   <script src="js/api.js?v=2.2"></script>
 
   <script src="js/app.js?v=2.4"></script>
-  <script src="js/dashboard.js?v=3.2"></script>
+  <script src="js/dashboard.js?v=3.4"></script>
   <script src="js/financial-activity.js?v=1.3"></script>
-  <script src="js/transactions.js?v=3.5"></script>
-  <script src="js/receipts.js"></script>
+  <script src="js/transactions.js?v=3.7"></script>
+  <script src="js/receipts.js?v=1.3"></script>
   <script src="js/chatbot.js?v=1.1"></script>
   <script src="js/cursor-glow.js"></script>
-  <script src="js/admin.js?v=2.5"></script>
+  <script src="js/admin.js?v=2.8"></script>
   <script src="js/vendor/tiptap-editor.bundle.js?v=1.0"></script>
-  <script src="js/cashflow-report.js?v=3.16"></script>
+  <script src="js/cashflow-report.js?v=3.23"></script>
   <!-- [OPTIONAL MODULE: Identity Verification] -->
   <script src="js/identity-verification.js?v=2.4"></script>
   <!-- 3D Dashboard Background Script -->

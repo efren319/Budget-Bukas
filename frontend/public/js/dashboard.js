@@ -9,6 +9,7 @@ let pollingInterval = null;
 
 // ── Analytics State ──
 let analyticsChart = null;
+let analyticsChartHoldHandlers = null;
 let breakdownChart = null;
 const analyticsCache = new Map();
 let heatmapSelectedYear = new Date().getFullYear();
@@ -619,6 +620,7 @@ function renderChart(chartData, period) {
     options: {
       responsive: true,
       maintainAspectRatio: false,
+      animations: { colors: false },
       interaction: {
         mode: 'index',
         intersect: false
@@ -1643,6 +1645,75 @@ function formatChangePercent(change) {
   };
 }
 
+function clearAnalyticsChartHoldTooltip() {
+  if (!analyticsChart) return;
+
+  analyticsChart.setActiveElements([]);
+  analyticsChart.tooltip?.setActiveElements([], { x: 0, y: 0 });
+  analyticsChart.update('none');
+}
+
+function removeAnalyticsChartHoldHandlers() {
+  if (!analyticsChartHoldHandlers) return;
+
+  const { canvas, handlePointerDown, handlePointerMove, handlePointerLeave, handlePointerEnd } = analyticsChartHoldHandlers;
+  canvas.removeEventListener('pointerdown', handlePointerDown);
+  canvas.removeEventListener('pointermove', handlePointerMove);
+  canvas.removeEventListener('pointerleave', handlePointerLeave);
+  window.removeEventListener('pointerup', handlePointerEnd);
+  window.removeEventListener('pointercancel', handlePointerEnd);
+  window.removeEventListener('blur', handlePointerEnd);
+  analyticsChartHoldHandlers = null;
+}
+
+function attachAnalyticsChartHoldHandlers(chart) {
+  if (!window.matchMedia?.('(pointer: coarse)').matches) return;
+
+  const canvas = chart.canvas;
+  let isHolding = false;
+
+  function updateTooltip(event) {
+    const activeElements = chart
+      .getElementsAtEventForMode(event, 'index', { intersect: false }, false)
+      .map(({ datasetIndex, index }) => ({ datasetIndex, index }));
+    const bounds = canvas.getBoundingClientRect();
+    const position = { x: event.clientX - bounds.left, y: event.clientY - bounds.top };
+
+    chart.setActiveElements(activeElements);
+    chart.tooltip?.setActiveElements(activeElements, position);
+    chart.update('none');
+  }
+
+  const handlePointerDown = (event) => {
+    isHolding = true;
+    updateTooltip(event);
+  };
+  const handlePointerMove = (event) => {
+    if (isHolding) updateTooltip(event);
+  };
+  const handlePointerLeave = () => {
+    if (isHolding) clearAnalyticsChartHoldTooltip();
+  };
+  const handlePointerEnd = () => {
+    isHolding = false;
+    clearAnalyticsChartHoldTooltip();
+  };
+
+  canvas.addEventListener('pointerdown', handlePointerDown);
+  canvas.addEventListener('pointermove', handlePointerMove);
+  canvas.addEventListener('pointerleave', handlePointerLeave);
+  window.addEventListener('pointerup', handlePointerEnd);
+  window.addEventListener('pointercancel', handlePointerEnd);
+  window.addEventListener('blur', handlePointerEnd);
+  analyticsChartHoldHandlers = {
+    canvas,
+    handlePointerDown,
+    handlePointerMove,
+    handlePointerLeave,
+    handlePointerEnd
+  };
+}
+
 function renderAnalyticsChart(data) {
   if (!data || !data.chart) return;
 
@@ -1651,6 +1722,7 @@ function renderAnalyticsChart(data) {
   const ctx = canvas.getContext('2d');
 
   if (analyticsChart) {
+    removeAnalyticsChartHoldHandlers();
     analyticsChart.destroy();
     analyticsChart = null;
   }
@@ -1817,8 +1889,10 @@ function renderAnalyticsChart(data) {
     options: {
       responsive: true,
       maintainAspectRatio: false,
+      events: window.matchMedia?.('(pointer: coarse)').matches ? ['touchstart', 'touchmove'] : undefined,
       interaction: { mode: 'index', intersect: false },
       animation: (window.PondoSyncPerf && window.PondoSyncPerf.isEnabled()) ? false : { duration: 600, easing: 'easeOutQuart' },
+      animations: { colors: false },
       plugins: {
         legend: { display: false },
         tooltip: {
@@ -1853,6 +1927,8 @@ function renderAnalyticsChart(data) {
       }
     }
   });
+
+  attachAnalyticsChartHoldHandlers(analyticsChart);
 
   // Sync member panel height now that the chart has rendered
   requestSyncMemberListHeight();

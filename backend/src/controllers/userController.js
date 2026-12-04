@@ -5,10 +5,12 @@
 const { body, validationResult } = require('express-validator');
 const pool = require('../config/db');
 const { hashPassword } = require('../utils/password');
+const ensureTransactionCreatorSnapshot = require('../migrations/transactionCreatorSnapshot');
 
-// Ensure transactions.user_id allows NULL and uses ON DELETE SET NULL so users can be hard-deleted safely
+// Preserve transaction creator names while allowing users to be hard-deleted.
 async function ensureHardUserDeleteSchema() {
   try {
+    await ensureTransactionCreatorSnapshot();
     const [colRows] = await pool.query(`
       SELECT is_nullable
       FROM information_schema.columns
@@ -203,7 +205,7 @@ async function deleteUser(req, res) {
     const userId = req.params.id;
 
     // Check if user exists
-    const [existing] = await pool.query('SELECT id, email, role FROM users WHERE id = ?', [userId]);
+    const [existing] = await pool.query('SELECT id, email, role, name FROM users WHERE id = ?', [userId]);
     if (existing.length === 0) {
       return res.status(404).json({ success: false, message: 'User not found.' });
     }
@@ -218,7 +220,13 @@ async function deleteUser(req, res) {
       return res.status(403).json({ success: false, message: 'Cannot delete the primary administrator.' });
     }
 
-    // Permanently delete user from the database (transactions.user_id becomes NULL via ON DELETE SET NULL)
+    await pool.query(`
+      UPDATE transactions
+      SET created_by_name = COALESCE(NULLIF(created_by_name, ''), ?)
+      WHERE user_id = ?
+    `, [existing[0].name, userId]);
+
+    // Keep the creator name snapshot when the foreign key is cleared on deletion.
     await pool.query('DELETE FROM users WHERE id = ?', [userId]);
 
     res.json({ success: true, message: 'User permanently deleted from the database.' });
@@ -289,7 +297,7 @@ async function bulkDeleteUsers(req, res) {
 
     const placeholders = cleanIds.map(() => '?').join(', ');
     const [rows] = await pool.query(
-      `SELECT id, role FROM users WHERE id IN (${placeholders})`,
+      `SELECT id, role, name FROM users WHERE id IN (${placeholders})`,
       cleanIds
     );
     if (rows.length === 0) {
@@ -316,6 +324,12 @@ async function bulkDeleteUsers(req, res) {
     }
 
     const delPlaceholders = deletableIds.map(() => '?').join(', ');
+    await pool.query(`
+      UPDATE transactions AS t
+      SET created_by_name = COALESCE(NULLIF(t.created_by_name, ''), u.name)
+      FROM users AS u
+      WHERE u.id = t.user_id AND t.user_id IN (${delPlaceholders})
+    `, deletableIds);
     const [result] = await pool.query(`DELETE FROM users WHERE id IN (${delPlaceholders})`, deletableIds);
     const deletedCount = result.affectedRows || 0;
     const note = skippedProtected > 0 ? ' Protected/self account skipped.' : '';

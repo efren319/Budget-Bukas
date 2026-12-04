@@ -152,7 +152,7 @@ async function getMonthlyReport(month, year) {
 
   // 3. Find the single largest expense with full context
   const [largestRows] = await pool.query(`
-    SELECT t.amount, t.date, e.category, e.description, u.name AS user_name
+    SELECT t.amount, t.date, e.category, e.description, COALESCE(NULLIF(t.created_by_name, ''), u.name, 'Officer') AS user_name
     FROM transactions t
     JOIN expenses e ON e.transaction_id = t.id
     LEFT JOIN users u ON u.id = t.user_id
@@ -178,7 +178,7 @@ async function getMonthlyReport(month, year) {
       i.source,
       e.category::VARCHAR AS category,
       COALESCE(i.description, e.description) AS description,
-      u.name AS user_name
+      COALESCE(NULLIF(t.created_by_name, ''), u.name, 'Officer') AS user_name
     FROM transactions t
     LEFT JOIN users u ON u.id = t.user_id
     LEFT JOIN income i ON i.transaction_id = t.id
@@ -308,7 +308,7 @@ async function getDateRangeSummary(startDate, endDate, label = null) {
 
   // 3. Largest expense
   const [largest] = await pool.query(`
-    SELECT t.amount, t.date, e.category, e.description, u.name AS user_name
+    SELECT t.amount, t.date, e.category, e.description, COALESCE(NULLIF(t.created_by_name, ''), u.name, 'Officer') AS user_name
     FROM transactions t
     JOIN expenses e ON e.transaction_id = t.id
     LEFT JOIN users u ON u.id = t.user_id
@@ -578,7 +578,7 @@ async function searchEventFinances(eventKeyword) {
       t.id, t.type, t.amount, t.date,
       i.source, i.description AS income_description,
       e.category, e.description AS expense_description,
-      u.name AS user_name
+      COALESCE(NULLIF(t.created_by_name, ''), u.name, 'Officer') AS user_name
     FROM transactions t
     LEFT JOIN income i ON i.transaction_id = t.id
     LEFT JOIN expenses e ON e.transaction_id = t.id
@@ -698,7 +698,7 @@ async function getCategoryAnalysis(categoryName = null, startDate = null, endDat
   if (categoryName && rows && rows.length > 0) {
     const matchedCategory = rows[0].category;
     const [txRows] = await pool.query(`
-      SELECT t.id, t.amount, t.date, e.category, e.description, u.name AS user_name
+      SELECT t.id, t.amount, t.date, e.category, e.description, COALESCE(NULLIF(t.created_by_name, ''), u.name, 'Officer') AS user_name
       FROM transactions t
       JOIN expenses e ON e.transaction_id = t.id
       LEFT JOIN users u ON u.id = t.user_id
@@ -744,7 +744,7 @@ async function getCategoryAnalysis(categoryName = null, startDate = null, endDat
  */
 async function getHighestExpenses(limit = 10, month = null, year = null) {
   let sql = `
-    SELECT t.id, t.amount, t.date, e.category, e.description, u.name AS user_name
+    SELECT t.id, t.amount, t.date, e.category, e.description, COALESCE(NULLIF(t.created_by_name, ''), u.name, 'Officer') AS user_name
     FROM transactions t
     JOIN expenses e ON e.transaction_id = t.id
     LEFT JOIN users u ON u.id = t.user_id
@@ -788,7 +788,7 @@ async function getHighestExpenses(limit = 10, month = null, year = null) {
  */
 async function getHighestIncome(limit = 10, month = null, year = null) {
   let sql = `
-    SELECT t.id, t.amount, t.date, i.source, i.description, u.name AS user_name
+    SELECT t.id, t.amount, t.date, i.source, i.description, COALESCE(NULLIF(t.created_by_name, ''), u.name, 'Officer') AS user_name
     FROM transactions t
     JOIN income i ON i.transaction_id = t.id
     LEFT JOIN users u ON u.id = t.user_id
@@ -870,7 +870,7 @@ async function getIncomeAnalysis(categoryName = null, startDate = null, endDate 
   if (categoryName && rows && rows.length > 0) {
     const matchedCategory = rows[0].category;
     const [txRows] = await pool.query(`
-      SELECT t.id, t.amount, t.date, i.source, i.description, u.name AS user_name
+      SELECT t.id, t.amount, t.date, i.source, i.description, COALESCE(NULLIF(t.created_by_name, ''), u.name, 'Officer') AS user_name
       FROM transactions t
       JOIN income i ON i.transaction_id = t.id
       LEFT JOIN users u ON u.id = t.user_id
@@ -935,7 +935,7 @@ async function getOverallSummary() {
   `);
 
   const [txRows] = await pool.query(`
-    SELECT t.type, t.amount, t.date, u.name AS user_name,
+    SELECT t.type, t.amount, t.date, COALESCE(NULLIF(t.created_by_name, ''), u.name, 'Officer') AS user_name,
            i.source, e.category, COALESCE(i.description, e.description) AS description
     FROM transactions t
     LEFT JOIN users u ON u.id = t.user_id
@@ -1031,7 +1031,7 @@ async function getTransactionList({ category = null, month = null, year = null, 
       i.source,
       e.category::VARCHAR AS category,
       COALESCE(i.description, e.description) AS description,
-      u.name AS user_name
+      COALESCE(NULLIF(t.created_by_name, ''), u.name, 'Officer') AS user_name
     FROM transactions t
     LEFT JOIN income i ON i.transaction_id = t.id
     LEFT JOIN expenses e ON e.transaction_id = t.id

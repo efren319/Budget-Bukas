@@ -229,12 +229,14 @@ async function preprocessDarkInkForOcr(buffer) {
  * 2) Splits segments when a wide horizontal gap (> 3.2x word height) separates distinct
  *    card columns (e.g. left portrait, center text fields, right QR/seal graphics).
  */
-function buildCleanLinesFromTsv(tsvText, fallbackRawText = '') {
+function buildCleanLinesFromTsv(tsvText, fallbackRawText = '', { includeConfidence = false } = {}) {
   if (!tsvText || typeof tsvText !== 'string') {
-    return toCleanLines(fallbackRawText);
+    const lines = toCleanLines(fallbackRawText);
+    return includeConfidence ? { lines, confidence: 0 } : lines;
   }
 
   const lineMap = new Map();
+  const acceptedConfidences = [];
   const rows = tsvText.split(/\r?\n/);
 
   for (const row of rows) {
@@ -262,6 +264,7 @@ function buildCleanLinesFromTsv(tsvText, fallbackRawText = '') {
     const lineKey = `${cols[1]}:${cols[2]}:${cols[3]}:${cols[4]}`;
     if (!lineMap.has(lineKey)) lineMap.set(lineKey, []);
     lineMap.get(lineKey).push({ word: rawWord, left, right: left + width, height, conf });
+    acceptedConfidences.push(conf);
   }
 
   const cleanLines = [];
@@ -294,7 +297,12 @@ function buildCleanLinesFromTsv(tsvText, fallbackRawText = '') {
     }
   }
 
-  return cleanLines.length > 0 ? cleanLines : toCleanLines(fallbackRawText);
+  const lines = cleanLines.length > 0 ? cleanLines : toCleanLines(fallbackRawText);
+  if (!includeConfidence) return lines;
+  const confidence = acceptedConfidences.length
+    ? acceptedConfidences.reduce((sum, value) => sum + value, 0) / acceptedConfidences.length
+    : 0;
+  return { lines, confidence: Math.round(confidence * 10) / 10 };
 }
 
 function toCleanLines(text) {
@@ -302,6 +310,49 @@ function toCleanLines(text) {
     .split(/\r?\n/)
     .map((l) => l.replace(/\s+/g, ' ').trim())
     .filter(Boolean);
+}
+
+function getOrientedDimensions(metadata) {
+  if (metadata.autoOrient?.width && metadata.autoOrient?.height) {
+    return metadata.autoOrient;
+  }
+
+  const swapsDimensions = [5, 6, 7, 8].includes(metadata.orientation);
+  return swapsDimensions
+    ? { width: metadata.height, height: metadata.width }
+    : { width: metadata.width, height: metadata.height };
+}
+
+function addressReadsAgree(reads, adapter) {
+  const parsedReads = reads.map((read) => {
+    const lines = toCleanLines(read.text);
+    const result = adapter.parse({
+      text: read.text,
+      primaryText: read.text,
+      primaryLines: lines,
+      addressText: read.text,
+      addressReads: [read],
+    });
+    const address = result?.extracted?.address || '';
+    return {
+      value: address.replace(/[^A-Za-z0-9]/g, '').toUpperCase(),
+      confidence: read.confidence,
+    };
+  });
+
+  for (let first = 0; first < parsedReads.length; first += 1) {
+    for (let second = first + 1; second < parsedReads.length; second += 1) {
+      if (
+        parsedReads[first].value &&
+        parsedReads[first].value === parsedReads[second].value &&
+        parsedReads[first].confidence >= 65 &&
+        parsedReads[second].confidence >= 65
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 /**
@@ -315,14 +366,15 @@ async function runTesseractOcr(imageBuffer, { adapter = null, accountName = null
     let worker = await getOcrWorker();
     const recognizeWithRetry = async (buf, params, opts) => {
       try {
-        await worker.setParameters(params);
+        // Tesseract keeps parameters between calls, so clear crop-specific settings for every pass.
+        await worker.setParameters({ tessedit_char_whitelist: '', ...params });
         return await worker.recognize(buf, {}, opts);
       } catch (err) {
         // Recover seamlessly if cached WASM worker crashed
         try { await worker.terminate(); } catch {}
         ocrWorkerPromise = null;
         worker = await getOcrWorker();
-        await worker.setParameters(params);
+        await worker.setParameters({ tessedit_char_whitelist: '', ...params });
         return worker.recognize(buf, {}, opts);
       }
     };
@@ -338,6 +390,8 @@ async function runTesseractOcr(imageBuffer, { adapter = null, accountName = null
     const pass1Result = {
       text: primaryCleanText,
       lines: primaryCleanLines,
+      primaryText: primaryCleanText,
+      primaryLines: primaryCleanLines,
       confidence: Math.round(primaryConf * 100) / 100,
       altText: '',
       altLines: [],
@@ -345,6 +399,7 @@ async function runTesseractOcr(imageBuffer, { adapter = null, accountName = null
       charCount: primaryCharCount,
     };
 
+    let primaryHasRequiredText = false;
     // Early exit on unsupported docs or when Pass 1 already captured complete, matching fields
     if (detectUnsupportedDocument(primaryCleanText)) {
       scheduleOcrIdleTermination();
@@ -360,24 +415,85 @@ async function runTesseractOcr(imageBuffer, { adapter = null, accountName = null
       const ext = quickParsed?.extracted || {};
       const hasAllCore = Boolean(ext.fullName && ext.dateOfBirth && ext.rawIdNumber);
       const nameOk = !accountName || (ext.fullName && compareAccountNames(accountName, ext.fullName).matched);
+      primaryHasRequiredText = Boolean(quickParsed?.ok && ext.fullName && ext.dateOfBirth && nameOk);
       if (quickParsed?.ok && hasAllCore && nameOk) {
         scheduleOcrIdleTermination();
         return pass1Result;
       }
     }
 
-    // Pass 2 fallback: neutral dark-ink segmentation to suppress hologram/guilloche watermarks
-    const darkInkBuf = await preprocessDarkInkForOcr(imageBuffer);
-    const darkInk = await recognizeWithRetry(darkInkBuf, { tessedit_pageseg_mode: '3' }, { text: true, tsv: true });
-    const darkInkText = String(darkInk?.data?.text || '').trim();
-    const darkInkConf = Number(darkInk?.data?.confidence || 0);
-    const darkInkCleanLines = buildCleanLinesFromTsv(darkInk?.data?.tsv, darkInkText);
-    const darkInkCleanText = darkInkCleanLines.join('\n');
-
-    let combined = `${primaryCleanText}\n${darkInkCleanText}`;
+    // If the name and date already match, try focused number/address crops before rereading the whole card.
+    let darkInkCleanText = '';
+    let darkInkCleanLines = [];
+    let darkInkConf = 0;
+    let combined = primaryCleanText;
+    if (!primaryHasRequiredText) {
+      const darkInkBuf = await preprocessDarkInkForOcr(imageBuffer);
+      const darkInk = await recognizeWithRetry(darkInkBuf, { tessedit_pageseg_mode: '3' }, { text: true, tsv: true });
+      const darkInkText = String(darkInk?.data?.text || '').trim();
+      darkInkConf = Number(darkInk?.data?.confidence || 0);
+      darkInkCleanLines = buildCleanLinesFromTsv(darkInk?.data?.tsv, darkInkText);
+      darkInkCleanText = darkInkCleanLines.join('\n');
+      combined = `${primaryCleanText}\n${darkInkCleanText}`;
+    }
+    let pcnText = '';
+    let pcnCropBuffer = null;
+    // The PhilSys PCN is isolated from the photo and label-heavy body so OCR can read its digits cleanly.
+    if (adapter?.pcnCrop && !/\b(?:\d[ -]*){16}\b/.test(combined)) {
+      try {
+        const meta = await sharp(imageBuffer).metadata();
+        const { width, height } = getOrientedDimensions(meta);
+        const area = adapter.pcnCrop;
+        pcnCropBuffer = await sharp(imageBuffer).rotate().extract({
+          left: Math.max(0, Math.round((width || 1) * area.left)),
+          top: Math.max(0, Math.round((height || 1) * area.top)),
+          width: Math.max(1, Math.min(width, Math.round((width || 1) * area.width))),
+          height: Math.max(1, Math.min(height, Math.round((height || 1) * area.height))),
+        }).resize({ width: 1800 }).grayscale().normalize().sharpen().png().toBuffer();
+        const pcnResult = await recognizeWithRetry(pcnCropBuffer, { tessedit_pageseg_mode: '6' }, { text: true });
+        pcnText = String(pcnResult?.data?.text || '').trim();
+        if (pcnText) combined += `\n${pcnText}`;
+      } catch { /* Keep the main OCR result if the optional number crop fails. */ }
+    }
+    let addressText = '';
+    let addressReads = [];
+    if (adapter?.addressCrop) {
+      try {
+        const meta = await sharp(imageBuffer).metadata();
+        const { width, height } = getOrientedDimensions(meta);
+        const area = adapter.addressCrop;
+        const cropOptions = {
+          left: Math.max(0, Math.round((width || 1) * area.left)),
+          top: Math.max(0, Math.round((height || 1) * area.top)),
+          width: Math.max(1, Math.min(width, Math.round((width || 1) * area.width))),
+          height: Math.max(1, Math.min(height, Math.round((height || 1) * area.height))),
+        };
+        for (const channel of ['green', 'blue', 'gray', 'red']) {
+          try {
+            let cropPipeline = sharp(imageBuffer).rotate().extract(cropOptions).resize({ width: 2200 });
+            cropPipeline = channel === 'gray' ? cropPipeline.grayscale() : cropPipeline.extractChannel(channel);
+            const crop = await cropPipeline.normalize().sharpen().png().toBuffer();
+            const addressResult = await recognizeWithRetry(crop, {
+              tessedit_pageseg_mode: '6',
+            }, { text: true, tsv: true });
+            const addressRawText = String(addressResult?.data?.text || '').trim();
+            const addressLines = buildCleanLinesFromTsv(addressResult?.data?.tsv, addressRawText, { includeConfidence: true });
+            addressReads.push({ text: addressLines.lines.join('\n'), confidence: addressLines.confidence });
+            if (addressReads.length >= 2 && addressReadsAgree(addressReads, adapter)) break;
+          } catch {
+            // Use the remaining channel reads if one optional crop pass fails.
+          }
+        }
+        addressText = addressReads[0]?.text || '';
+      } catch { /* Keep the full image OCR when the optional address crop fails. */ }
+    }
     if (!/\b\d{4}[- ]?\d{4}[- ]?\d{4}[- ]?\d{4}\b/.test(combined) && !/\b[A-Z]\d{2}[- ]?\d{2}[- ]?\d{6}\b/i.test(combined)) {
-      const threshBuf = await preprocessForOcr(imageBuffer, { threshold: true, width: 1350 });
-      const threshRes = await recognizeWithRetry(threshBuf, { tessedit_pageseg_mode: '6' }, { text: true });
+      const threshBuf = pcnCropBuffer
+        ? await sharp(pcnCropBuffer).threshold(138).png().toBuffer()
+        : await preprocessForOcr(imageBuffer, { threshold: true, width: 1350 });
+      const params = { tessedit_pageseg_mode: '6' };
+      if (pcnCropBuffer) params.tessedit_char_whitelist = '0123456789 -';
+      const threshRes = await recognizeWithRetry(threshBuf, params, { text: true });
       const idHintLines = toCleanLines(threshRes?.data?.text)
         .filter((l) => /\b\d{4}[- ]?\d{4}[- ]?\d{4}[- ]?\d{4}\b/.test(l) || /\b[A-Z]\d{2}[- ]?\d{2}[- ]?\d{6}\b/i.test(l));
       if (idHintLines.length > 0) {
@@ -387,16 +503,22 @@ async function runTesseractOcr(imageBuffer, { adapter = null, accountName = null
 
     const pLen = combined.replace(/[^A-Za-z0-9]/g, '').length;
     const dLen = darkInkCleanText.replace(/[^A-Za-z0-9]/g, '').length;
+    if (pcnCropBuffer) pcnCropBuffer.fill(0);
     scheduleOcrIdleTermination();
 
     return {
       text: combined,
       lines: toCleanLines(combined),
+      primaryText: primaryCleanText,
+      primaryLines: primaryCleanLines,
       confidence: Math.round(primaryConf * 100) / 100,
       altText: darkInkCleanText,
       altLines: darkInkCleanLines,
       altConfidence: Math.round(darkInkConf * 100) / 100,
       charCount: Math.max(pLen, dLen),
+      pcnText,
+      addressText,
+      addressReads,
     };
   });
 }

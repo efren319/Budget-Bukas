@@ -6,6 +6,7 @@ const multer = require('multer');
 const path = require('path');
 const fs = require('fs');
 const pool = require('../config/db');
+const sharp = require('sharp');
 
 // Multer uses memory storage so we never need to write to disk
 const storage = multer.memoryStorage();
@@ -78,7 +79,7 @@ async function uploadReceipt(req, res) {
 async function getAll(req, res) {
   try {
     const [rows] = await pool.query(`
-      SELECT r.id, r.expense_id, r.file_path, r.original_name, r.uploaded_at,
+      SELECT r.id, r.expense_id, r.original_name, r.uploaded_at,
              e.category, e.description, t.amount, t.date
       FROM receipts r
       JOIN expenses e ON e.id = r.expense_id
@@ -90,6 +91,42 @@ async function getAll(req, res) {
   } catch (error) {
     console.error('Get receipts error:', error);
     res.status(500).json({ success: false, message: 'Server error.' });
+  }
+}
+
+// GET /api/receipts/:id/thumbnail — Return a small preview for the gallery
+async function getThumbnail(req, res) {
+  try {
+    const [rows] = await pool.query(
+      'SELECT file_path FROM receipts WHERE id = ?',
+      [req.params.id]
+    );
+
+    if (rows.length === 0) {
+      return res.status(404).json({ success: false, message: 'Receipt not found.' });
+    }
+
+    const filePath = rows[0].file_path;
+    const separator = typeof filePath === 'string' ? filePath.indexOf(',') : -1;
+    if (typeof filePath !== 'string' || !filePath.startsWith('data:') || separator < 0) {
+      return res.json({ success: true, data: { thumbnail: null } });
+    }
+
+    const imageBuffer = Buffer.from(filePath.slice(separator + 1), 'base64');
+    const thumbnailBuffer = await sharp(imageBuffer)
+      .rotate()
+      .resize({ width: 480, height: 320, fit: 'inside', withoutEnlargement: true })
+      .jpeg({ quality: 65 })
+      .toBuffer();
+
+    res.set('Cache-Control', 'private, max-age=3600');
+    res.json({
+      success: true,
+      data: { thumbnail: `data:image/jpeg;base64,${thumbnailBuffer.toString('base64')}` },
+    });
+  } catch (error) {
+    console.error('Get receipt thumbnail error:', error);
+    res.status(500).json({ success: false, message: 'Could not load receipt thumbnail.' });
   }
 }
 
@@ -120,5 +157,6 @@ module.exports = {
   upload,
   uploadReceipt,
   getAll,
+  getThumbnail,
   getOne
 };

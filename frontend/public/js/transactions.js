@@ -259,6 +259,7 @@ async function handleTransactionSubmit(e) {
   }
 
   const origBtnContent = btn ? btn.innerHTML : '';
+  const isEditing = currentEditId !== null;
   if (btn) {
     btn.disabled = true;
     btn.innerHTML = '<i data-lucide="loader-2" class="spin"></i><span>Saving...</span>';
@@ -269,7 +270,7 @@ async function handleTransactionSubmit(e) {
     const receiptFile = document.getElementById('receipt-file');
     const hasReceipt = type === 'expense' && receiptFile && receiptFile.files.length > 0;
 
-    if (currentEditId) {
+    if (isEditing) {
       await apiPut(`/transactions/${currentEditId}`, payload);
       showToast('Transaction updated successfully');
       // Upload receipt in background (non-blocking)
@@ -285,13 +286,18 @@ async function handleTransactionSubmit(e) {
       }
     }
 
-    resetTransactionForm();
+    if (isEditing) {
+      resetTransactionForm();
+      navigateTo('records');
+    } else {
+      resetTransactionEntryFields();
+    }
     if (typeof analyticsCache !== 'undefined' && analyticsCache && typeof analyticsCache.clear === 'function') {
       analyticsCache.clear();
     }
     if (typeof loadDashboardData === 'function') loadDashboardData();
     if (typeof loadAnalyticsData === 'function') loadAnalyticsData();
-    if (typeof loadRecords === 'function') loadRecords(1);
+    if (!isEditing && typeof loadRecords === 'function') loadRecords(1);
   } catch (error) {
     showToast(error.message || 'Error saving transaction', 'error');
   } finally {
@@ -301,6 +307,16 @@ async function handleTransactionSubmit(e) {
       if (typeof lucide !== 'undefined') lucide.createIcons();
     }
   }
+}
+
+function resetTransactionEntryFields() {
+  const amountInput = document.getElementById('tx-amount');
+  if (amountInput) amountInput.value = '';
+
+  const descriptionInput = document.getElementById('tx-description');
+  if (descriptionInput) descriptionInput.value = '';
+
+  resetReceiptAttachment();
 }
 
 async function uploadReceiptForExpense(transactionId, file) {
@@ -361,7 +377,14 @@ function resetTransactionForm() {
     value: ''
   });
 
-  // Reset receipt attachment bar
+  resetReceiptAttachment();
+
+  // Hide edit banner
+  const banner = document.getElementById('edit-mode-banner');
+  if (banner) banner.classList.add('hidden');
+}
+
+function resetReceiptAttachment() {
   const fileInput = document.getElementById('receipt-file');
   if (fileInput) fileInput.value = '';
   const titleEl = document.getElementById('receipt-attach-title');
@@ -372,10 +395,6 @@ function resetTransactionForm() {
   if (uploadIcon) uploadIcon.classList.remove('hidden');
   const removeBtn = document.getElementById('btn-remove-receipt');
   if (removeBtn) removeBtn.classList.add('hidden');
-
-  // Hide edit banner
-  const banner = document.getElementById('edit-mode-banner');
-  if (banner) banner.classList.add('hidden');
 }
 
 function editTransaction(id) {
@@ -537,6 +556,7 @@ let recordsRequestSeq = 0;
 let recordsDescResizeObserver = null;
 let lastRecordsTableWidth = 0;
 let recordsSelectionMode = false;
+let recordSelectionAnchorId = null;
 const selectedRecordIds = new Set();
 let visibleRecordIds = [];
 
@@ -572,6 +592,7 @@ function toggleRecordsSelectionMode(forceState) {
 
   if (!recordsSelectionMode) {
     selectedRecordIds.clear();
+    recordSelectionAnchorId = null;
   }
   if (page) page.classList.toggle('selection-mode', recordsSelectionMode);
   if (btn) {
@@ -589,6 +610,26 @@ function toggleRecordSelection(id, forceChecked) {
   if (next) selectedRecordIds.add(numId);
   else selectedRecordIds.delete(numId);
   syncRecordsSelectionDOM();
+}
+
+function selectRecordRange(id, checked) {
+  const visibleIds = visibleRecordIds.map(Number);
+  const targetIndex = visibleIds.indexOf(Number(id));
+  let anchorIndex = visibleIds.indexOf(Number(recordSelectionAnchorId));
+  if (targetIndex === -1) return;
+  if (anchorIndex === -1) {
+    anchorIndex = targetIndex;
+    recordSelectionAnchorId = Number(id);
+  }
+
+  const start = Math.min(anchorIndex, targetIndex);
+  const end = Math.max(anchorIndex, targetIndex);
+  for (let index = start; index <= end; index += 1) {
+    if (checked) selectedRecordIds.add(visibleIds[index]);
+    else selectedRecordIds.delete(visibleIds[index]);
+  }
+  syncRecordsSelectionDOM();
+  setTimeout(syncRecordsSelectionDOM, 0);
 }
 
 async function bulkDeleteTransactions() {
@@ -858,10 +899,28 @@ function initRecords() {
 
     recordsTbody.addEventListener('click', (e) => {
       if (!recordsSelectionMode || (typeof isAdmin === 'function' && !isAdmin())) return;
-      if (e.target.closest('button, a, input, .action-buttons, .chat-desc-truncate')) return;
       const tr = e.target.closest('tr[data-record-id]');
       if (!tr) return;
-      toggleRecordSelection(tr.dataset.recordId);
+      const cb = e.target.closest('.records-row-check[data-record-id]');
+      const id = Number(tr.dataset.recordId);
+
+      if (cb) {
+        if (e.shiftKey) {
+          e.preventDefault();
+          selectRecordRange(id, cb.checked);
+        } else {
+          recordSelectionAnchorId = id;
+        }
+        return;
+      }
+
+      if (e.target.closest('button, a, input, .action-buttons, .chat-desc-truncate')) return;
+      const checked = !selectedRecordIds.has(id);
+      if (e.shiftKey) selectRecordRange(id, checked);
+      else {
+        recordSelectionAnchorId = id;
+        toggleRecordSelection(id, checked);
+      }
     });
   }
 
