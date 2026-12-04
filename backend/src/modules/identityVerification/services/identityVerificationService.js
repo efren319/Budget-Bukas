@@ -372,6 +372,13 @@ async function processIdUpload({ userId, accountName, idType, fileBuffer, mimeTy
     missingFields.push('complete ID number');
   }
   if (missingFields.length) {
+    if (missingFields.length === 1 && missingFields[0] === 'ID number') {
+      const err = new Error(
+        'Could not recognize the ID number. Make sure the complete number is inside the crop and the correct ID type is selected, then scan again.'
+      );
+      err.status = 422;
+      throw err;
+    }
     const err = new Error(
       `Could not read the ${missingFields.join(', ')} from this ID. Check the crop, lighting, and focus, then scan again.`
     );
@@ -405,94 +412,100 @@ async function processIdUpload({ userId, accountName, idType, fileBuffer, mimeTy
     },
   };
 
-  const conn = await pool.getConnection();
-  let verificationId;
-  try {
-    await conn.beginTransaction();
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const conn = await pool.getConnection();
+    let releaseErr;
+    try {
+      await conn.beginTransaction();
 
-    const [existing] = await conn.query('SELECT id FROM identity_verifications WHERE user_id = ? LIMIT 1', [userId]);
-    if (existing.length > 0) {
-      verificationId = existing[0].id;
-      await conn.query(
-        `UPDATE identity_verifications
-         SET verification_status = ?,
-             id_type = ?,
-             extracted_name_enc = ?,
-             date_of_birth_enc = ?,
-             expiration_date_enc = ?,
-             address_enc = ?,
-             masked_id_number = ?,
-             protected_id_number_enc = ?,
-             ocr_readability_status = 'readable',
-             ocr_diagnostics = ?::jsonb,
-             name_match_result = ?,
-             name_match_score = ?,
-             name_match_reason = ?,
-             face_match_result = NULL,
-             verification_date = NULL,
-             consent_given_at = NOW()
-         WHERE id = ?`,
-        [
-          nextStatus,
-          adapter.idType,
-          encName,
-          encDob,
-          encExpirationDate,
-          encAddress,
-          maskedId,
-          encIdNum,
-          JSON.stringify(diagnostics),
-          nameMatchStatus,
-          nameMatch.score,
-          nameMatch.reason,
-          verificationId,
-        ]
-      );
-      await conn.query('DELETE FROM identity_documents WHERE verification_id = ?', [verificationId]);
-      await conn.query('DELETE FROM face_verification_results WHERE verification_id = ?', [verificationId]);
-    } else {
-      const [ins] = await conn.query(
-        `INSERT INTO identity_verifications (
-           user_id, verification_status, id_type,
-           extracted_name_enc, date_of_birth_enc, expiration_date_enc, address_enc,
-           masked_id_number, protected_id_number_enc,
-           ocr_readability_status, ocr_diagnostics,
-           name_match_result, name_match_score, name_match_reason,
-           consent_given_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'readable', ?::jsonb, ?, ?, ?, NOW())`,
-        [
-          userId,
-          nextStatus,
-          adapter.idType,
-          encName,
-          encDob,
-          encExpirationDate,
-          encAddress,
-          maskedId,
-          encIdNum,
-          JSON.stringify(diagnostics),
-          nameMatchStatus,
-          nameMatch.score,
-          nameMatch.reason,
-        ]
-      );
-      verificationId = ins.insertId;
+      const [existing] = await conn.query('SELECT id FROM identity_verifications WHERE user_id = ? LIMIT 1', [userId]);
+      if (existing.length > 0) {
+        verificationId = existing[0].id;
+        await conn.query(
+          `UPDATE identity_verifications
+           SET verification_status = ?,
+               id_type = ?,
+               extracted_name_enc = ?,
+               date_of_birth_enc = ?,
+               expiration_date_enc = ?,
+               address_enc = ?,
+               masked_id_number = ?,
+               protected_id_number_enc = ?,
+               ocr_readability_status = 'readable',
+               ocr_diagnostics = ?::jsonb,
+               name_match_result = ?,
+               name_match_score = ?,
+               name_match_reason = ?,
+               face_match_result = NULL,
+               verification_date = NULL,
+               consent_given_at = NOW()
+           WHERE id = ?`,
+          [
+            nextStatus,
+            adapter.idType,
+            encName,
+            encDob,
+            encExpirationDate,
+            encAddress,
+            maskedId,
+            encIdNum,
+            JSON.stringify(diagnostics),
+            nameMatchStatus,
+            nameMatch.score,
+            nameMatch.reason,
+            verificationId,
+          ]
+        );
+        await conn.query('DELETE FROM identity_documents WHERE verification_id = ?', [verificationId]);
+        await conn.query('DELETE FROM face_verification_results WHERE verification_id = ?', [verificationId]);
+      } else {
+        const [ins] = await conn.query(
+          `INSERT INTO identity_verifications (
+             user_id, verification_status, id_type,
+             extracted_name_enc, date_of_birth_enc, expiration_date_enc, address_enc,
+             masked_id_number, protected_id_number_enc,
+             ocr_readability_status, ocr_diagnostics,
+             name_match_result, name_match_score, name_match_reason,
+             consent_given_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'readable', ?::jsonb, ?, ?, ?, NOW())`,
+          [
+            userId,
+            nextStatus,
+            adapter.idType,
+            encName,
+            encDob,
+            encExpirationDate,
+            encAddress,
+            maskedId,
+            encIdNum,
+            JSON.stringify(diagnostics),
+            nameMatchStatus,
+            nameMatch.score,
+            nameMatch.reason,
+          ]
+        );
+        verificationId = ins.insertId;
+      }
+
+      if (nameMatch.matched) {
+        await conn.query(
+          `INSERT INTO identity_documents (verification_id, document_type, mime_type, file_size_bytes, encrypted_blob, sha256_hash)
+           VALUES (?, 'id_front', ?, ?, ?, ?)`,
+          [verificationId, detectedMime || mimeType || 'image/jpeg', fileBuffer.length, encDocBlob, sha256]
+        );
+      }
+
+      await conn.commit();
+      break;
+    } catch (err) {
+      const transient = typeof pool.isTransientConnectionError === 'function' && pool.isTransientConnectionError(err);
+      if (transient) releaseErr = err;
+      await conn.rollback();
+      if (transient && attempt === 0) continue;
+      throw err;
+    } finally {
+      conn.release(releaseErr);
     }
-
-    if (nameMatch.matched) {
-      await conn.query(
-        `INSERT INTO identity_documents (verification_id, document_type, mime_type, file_size_bytes, encrypted_blob, sha256_hash)
-         VALUES (?, 'id_front', ?, ?, ?, ?)`,
-        [verificationId, detectedMime || mimeType || 'image/jpeg', fileBuffer.length, encDocBlob, sha256]
-      );
-    }
-
-    await conn.commit();
-  } catch (err) {
-    await conn.rollback();
-    throw err;
-  } finally {
-    conn.release();
   }
 
   const summary = await getVerificationDetailsForUser(userId);

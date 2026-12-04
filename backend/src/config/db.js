@@ -15,12 +15,46 @@ const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
   ssl: process.env.DATABASE_URL && (process.env.DATABASE_URL.includes('localhost') || process.env.DATABASE_URL.includes('127.0.0.1')) ? false : { rejectUnauthorized: false },
   max: 10,
-  idleTimeoutMillis: 30000,
-  connectionTimeoutMillis: 15000
+  idleTimeoutMillis: 4000,
+  connectionTimeoutMillis: 25000,
+  keepAlive: true,
+  keepAliveInitialDelayMillis: 2500,
 });
+
+if (!pool.__errorHandlerAttached) {
+  pool.__errorHandlerAttached = true;
+  pool.on('error', (err) => {
+    console.warn('[DB] Idle pool client recycled:', err.message);
+  });
+}
 
 // Save the original query method to avoid infinite recursion
 const originalQuery = pool.query.bind(pool);
+const TRANSIENT_DB_ERROR_CODES = new Set([
+  'ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'EPIPE',
+  '08000', '08001', '08003', '08006', '57P01', '57P02', '57P03',
+]);
+
+function isTransientConnectionError(error) {
+  const transientRe = /connection terminated unexpectedly|connection terminated due to connection timeout|server closed the connection unexpectedly|timeout exceeded when trying to connect/i;
+  return (
+    TRANSIENT_DB_ERROR_CODES.has(error?.code) ||
+    TRANSIENT_DB_ERROR_CODES.has(error?.cause?.code) ||
+    transientRe.test(error?.message || '') ||
+    transientRe.test(error?.cause?.message || '')
+  );
+}
+
+async function runReadQueryWithRetry(sql, params) {
+  try {
+    return await originalQuery(sql, params);
+  } catch (error) {
+    // Retry only idempotent SELECTs; never replay a write whose commit status is unknown.
+    if (!/^\s*SELECT\b/i.test(sql) || !isTransientConnectionError(error)) throw error;
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    return originalQuery(sql, params);
+  }
+}
 
 // Create a seamless wrapper
 pool.execute = async function(sql, params = []) {
@@ -38,7 +72,7 @@ pool.execute = async function(sql, params = []) {
     : pgSql;
 
   try {
-    const res = await originalQuery(finalSql, params);
+    const res = await runReadQueryWithRetry(finalSql, params);
     
     if (isInsert) {
       return [{
@@ -65,11 +99,21 @@ pool.execute = async function(sql, params = []) {
 // Map query safely
 pool.query = pool.execute;
 
+pool.isTransientConnectionError = isTransientConnectionError;
+
 // Handle getting connection exactly like mysql2 does `const conn = await pool.getConnection();`
 const ORIGINAL_CLIENT_QUERY = Symbol('originalClientQuery');
 
 pool.getConnection = async () => {
   const client = await pool.connect();
+  client.__connectionError = null;
+  if (!client.__checkedOutErrHandler) {
+    client.__checkedOutErrHandler = (err) => {
+      client.__connectionError = err;
+      console.warn('[DB] Checked-out client warning:', err.message);
+    };
+    client.on('error', client.__checkedOutErrHandler);
+  }
 
   // Preserve the native pg.Client.query method (pg-pool overwrites client.release on each checkout)
   const originalClientQuery = client[ORIGINAL_CLIENT_QUERY] || client.query.bind(client);
@@ -100,6 +144,9 @@ pool.getConnection = async () => {
       }
       return [res.rows, res.fields];
     } catch (err) {
+      if (isTransientConnectionError(err)) {
+        client.__connectionError = err;
+      }
       console.error(`❌ DB Client Error [${finalSql}]:`, err.message);
       throw err;
     }
@@ -109,13 +156,20 @@ pool.getConnection = async () => {
   // Emulate mysql2 transaction methods
   client.beginTransaction = async () => await originalClientQuery('BEGIN');
   client.commit = async () => await originalClientQuery('COMMIT');
-  client.rollback = async () => await originalClientQuery('ROLLBACK');
+  client.rollback = async () => {
+    if (client.__connectionError || client._ending || client._queryable === false) return;
+    try {
+      await originalClientQuery('ROLLBACK');
+    } catch {
+      // Ignore rollback failures on already-severed sockets; server auto-aborts uncommitted tx
+    }
+  };
 
-  // Restore vanilla client.query and release reference when returning client to pg-pool
-  client.release = (...args) => {
+  // Restore vanilla client.query and discard dead connections so pg-pool never recycles broken sockets
+  client.release = (releaseErr) => {
     client.query = originalClientQuery;
     client.release = checkoutRelease;
-    return checkoutRelease(...args);
+    return checkoutRelease(releaseErr || client.__connectionError || undefined);
   };
 
   return client;

@@ -7,14 +7,15 @@ const { parseFlexibleDate } = require('./sharedOcrParser');
 
 const ID_TYPE = 'philsys_id';
 const LABEL = 'Philippine National ID (PhilSys ID)';
-const PCN_CROP = { left: 0.02, top: 0.12, width: 0.56, height: 0.30 };
+const PCN_CROP = { left: 0.01, top: 0.11, width: 0.66, height: 0.29 };
+const PORTRAIT_PCN_CROP = { left: 0.04, top: 0.34, width: 0.92, height: 0.36 };
 const ADDRESS_CROP = { left: 0.02, top: 0.68, width: 0.95, height: 0.28 };
 
-const NOISE_LINE_RE = /^(REPUBLIKA NG PILIPINAS|PHILIPPINE IDENTIFICATION|PHILIPPINE NATIONAL ID|PAMBANSANG PAGKAKAKILANLAN|REPUBLIC OF THE PHILIPPINES|PCN|PSN|APELY[I1L]DO|LAST\s*NA[MN]E|SURNA[MN]E|(?:MGA\s*)?PA[NG]{1,2}ALAN\w*|G[I1L]VEN\s*NA[MN]ES?|NAMES?|G[I1L]TNANG(?:\s*APELY[I1L]DO)?|M[I1L]DDLE\s*NA[MN]E|PETSA\s+NG\s+KAPANGANAKAN|DATE\s+OF\s+BIRTH|OF\s+BIRTH|BIRTH\s*DATE|TIRAHAN|ADDRESS|SEX|KASARIAN|BLOOD\s*TYPE|MARITAL\s*STATUS|DIGITAL(?:\s*ID)?(?:\s*NUMBER)?)\b/i;
+const NOISE_LINE_RE = /^(REPUBLIKA NG PILIPINAS|PHILIPPINE IDENTIFICATION|PHILIPPINE NATIONAL ID|PAMBANSANG PAGKAKAKILANLAN|REPUBLIC OF THE PHILIPPINES|PCN|PSN|APELY[I1L]DO|LAST\s*NA[MN]E|SURNA[MN]E|(?:MGA\s*)?PA[NG]{1,2}ALAN\w*|G[I1L]VEN\s*NA[MN]ES?|NAMES?|G[I1L]TNANG(?:\s*APELY[I1L]DO)?|M[I1L]DD[LI1]E\s*NA[MN]E|PETSA\s+NG\s+KAPANGANAKAN|DATE\s+OF\s+BIRTH|OF\s+BIRTH|BIRTH\s*DATE|TIRAHAN|ADDRESS|SEX|KASARIAN|BLOOD\s*TYPE|MARITAL\s*STATUS|DIGITAL(?:\s*ID)?(?:\s*NUMBER)?)\b/i;
 
-const ANY_FIELD_LABEL_RE = /(?:APELY[I1L]DO|LAST\s*NA[MN]E|SURNA[MN]E|(?:MGA\s*)?PA[NG]{1,2}ALAN|G[I1L]VEN\s*NA[MN]ES?|F[I1L]RST\s*NA[MN]E|G[I1L]TNANG|M[I1L]DDLE\s*NA[MN]E|PETSA\s+NG\s+KAPANGANAKAN|DATE\s+OF\s+BIRTH|TIRAHAN|ADDRESS|DIGITAL\s*ID\s*NUMBER)/i;
+const ANY_FIELD_LABEL_RE = /(?:APELY[I1L]DO|LAST\s*NA[MN]E|SURNA[MN]E|(?:MGA\s*)?PA[NG]{1,2}ALAN|G[I1L]VEN\s*NA[MN]ES?|F[I1L]RST\s*NA[MN]E|G[I1L]TNANG|M[I1L]DD[LI1]E\s*NA[MN]E|PETSA\s+NG\s+KAPANGANAKAN|DATE\s+OF\s+BIRTH|TIRAHAN|ADDRESS|DIGITAL\s*ID\s*NUMBER)/i;
 
-const BILINGUAL_LABEL_STRIP_RE = /(?:APELY[I1L]DO|LAST\s*NA[MN]E|SURNA[MN]E|(?:MGA\s*)?PA[NG]{1,2}ALAN|G[I1L]VEN\s*NA[MN]ES?|F[I1L]RST\s*NA[MN]E|G[I1L]TNANG\s*APELY[I1L]DO|M[I1L]DDLE\s*NA[MN]E|PETSA\s+NG\s+KAPANGANAKAN|DATE\s+OF\s+BIRTH|BIRTH\s*DATE|\bDOB\b|TIRAHAN|ADDRESS|DIGITAL\s*ID\s*NUMBER)/gi;
+const BILINGUAL_LABEL_STRIP_RE = /(?:APELY[I1L]DO|LAST\s*NA[MN]E|SURNA[MN]E|(?:MGA\s*)?PA[NG]{1,2}ALAN|G[I1L]VEN\s*NA[MN]ES?|F[I1L]RST\s*NA[MN]E|G[I1L]TNANG\s*APELY[I1L]DO|M[I1L]DD[LI1]E\s*NA[MN]E|PETSA\s+NG\s+KAPANGANAKAN|DATE\s+OF\s+BIRTH|BIRTH\s*DATE|\bDOB\b|TIRAHAN|ADDRESS|DIGITAL\s*ID\s*NUMBER)/gi;
 
 const VALID_SHORT_NAME_TOKENS = new Set(['JR', 'SR', 'II', 'III', 'IV', 'DE', 'DEL', 'LA', 'MA', 'NI', 'SY', 'YU', 'CO', 'GO', 'DY', 'NG', 'UY', 'ONG', 'TAN', 'LIM']);
 
@@ -249,14 +250,81 @@ function isPlausibleAddressContinuation(value) {
   return words.length >= 1;
 }
 
-function extractPhilSysPcn(text) {
-  for (const line of String(text || '').split(/\r?\n/)) {
-    const groups = line.match(/(?:^|[^\d])(\d{4})[^\dA-Za-z]+(\d{4})[^\dA-Za-z]+(\d{4})[^\dA-Za-z]+(\d{4})/);
-    if (groups) return groups.slice(1, 5).join('-');
+function normalizePcnCandidate(raw, { strictGrouped = false } = {}) {
+  if (!raw) return null;
+  const characters = String(raw)
+    .replace(/[|!]/g, '1')
+    .replace(strictGrouped ? /[[\]()/\\]/g : /(?=a)b/g, '1')
+    .replace(/[^A-Z0-9]/gi, '')
+    .toUpperCase();
+  if (characters.length !== 16 || parseFlexibleDate(raw)) return null;
+  const digitCount = (characters.match(/\d/g) || []).length;
+  if (digitCount < (strictGrouped ? 13 : 12)) return null;
+  let mapped = characters
+    .replace(/[OQD]/g, '0')
+    .replace(/[IL]/g, '1')
+    .replace(/S/g, '5')
+    .replace(/B/g, '8')
+    .replace(/Z/g, '2')
+    .replace(/G/g, '6');
+  if (strictGrouped) {
+    mapped = mapped
+      .replace(/A/g, '4')
+      .replace(/E/g, '3')
+      .replace(/T/g, '7');
+  }
+  return /^\d{16}$/.test(mapped) ? mapped.match(/.{4}/g).join('-') : null;
+}
 
-    const digits = line.replace(/\D/g, '');
-    if (digits.length === 16 && !/[A-Za-z]/.test(line) && !parseFlexibleDate(line)) {
-      return digits.match(/.{4}/g).join('-');
+function extractPhilSysPcn(text) {
+  const rawLines = String(text || '')
+    .split(/\r?\n/)
+    .map((l) => l.replace(/[–—−_·•~=*’‘]/g, '-').trim())
+    .filter(Boolean);
+
+  // Include adjacent pairs as final fallback in case Digital ID wraps PCN across 2 lines (8 + 8 digits)
+  const searchLines = [...rawLines];
+  for (let i = 0; i < rawLines.length - 1; i += 1) {
+    searchLines.push(`${rawLines[i]} ${rawLines[i + 1]}`);
+  }
+
+  for (const line of searchLines) {
+    // 1) Strip label prefixes so "ID 4904...", "PON4904...", or unspaced "PCN4904..." don't block or swallow digits
+    const cleanLine = line
+      .replace(/(?:P[CGQO0]?[NM]|PSN|PH[I1]LSYS|DIGITAL\s*I?D|I[D0])\s*(?:NO\.?|NUMBER|#|:|\.)?/gi, ' ');
+
+    // 2) Exact 4-4-4-4 grouped numeric match (tolerate an adjacent noisy speck letter)
+    const exactGrouped = cleanLine.match(/(?<![0-9])\d{4}(?:[\s\-.:,/]+\d{4}){3}(?![0-9])/);
+    if (exactGrouped) {
+      const normalized = normalizePcnCandidate(exactGrouped[0]);
+      if (normalized) return normalized;
+    }
+
+    // 3) Compact 16-digit sequence
+    const exactCompact = cleanLine.match(/(?<![A-Z0-9])\d{16}(?![A-Z0-9])/);
+    if (exactCompact) {
+      const normalized = normalizePcnCandidate(exactCompact[0]);
+      if (normalized) return normalized;
+    }
+
+    // 4) 4-group fuzzy match with OCR digit repair including A/E/T/[/]/| in 4-4-4-4 structure
+    const fuzzyGrouped = cleanLine.match(/(?<![0-9])[0-9OQDILSBZGAET|![\]()\/]{4}(?:[\s\-.:,/;']+[0-9OQDILSBZGAET|![\]()\/]{4}){3}(?![0-9])/gi) || [];
+    for (const cand of fuzzyGrouped) {
+      const normalized = normalizePcnCandidate(cand, { strictGrouped: true });
+      if (normalized) return normalized;
+    }
+
+    // 5) Sliding boundary match when group spacing is merged or uneven
+    const boundaryRe = /(?<![0-9])[0-9OQDILSBZG|!]/gi;
+    let startMatch;
+    while ((startMatch = boundaryRe.exec(cleanLine)) !== null) {
+      const slice = cleanLine.slice(startMatch.index);
+      const candMatch = slice.match(/^([0-9OQDILSBZG|!](?:[\s\-.,:/'"]*[0-9OQDILSBZG|!]){15})(?![0-9])/i);
+      if (candMatch) {
+        const normalized = normalizePcnCandidate(candMatch[1]);
+        if (normalized) return normalized;
+      }
+      boundaryRe.lastIndex = startMatch.index + 1;
     }
   }
   return null;
@@ -333,10 +401,10 @@ function parseLinesPass(text, lines) {
   // Extract Last / Given / Middle names (matching bilingual PhilSys labels with mild OCR tolerance)
   const lastRaw = extractLabeledField(
     lines,
-    /(?:(?<!GITNANG\s+)APELY[I1L]DO(?!.*M[I1L]DDLE)|LAST\s*NA[MN]E|SURNA[MN]E)/i,
+    /(?:(?<!GITNANG\s+)APELY[I1L]DO(?!.*M[I1L]DD[LI1]E)|LAST\s*NA[MN]E|SURNA[MN]E)/i,
     {
       validate: isPlausibleNameCandidate,
-      stopAtRe: /(?:PA[NG]{1,2}ALAN|G[I1L]VEN|M[I1L]DDLE|PETSA|BIRTH|TIRAHAN|ADDRESS)/i,
+      stopAtRe: /(?:PA[NG]{1,2}ALAN|G[I1L]VEN|M[I1L]DD[LI1]E|PETSA|BIRTH|TIRAHAN|ADDRESS)/i,
     }
   );
   const givenRaw = extractLabeledField(
@@ -344,12 +412,12 @@ function parseLinesPass(text, lines) {
     /(?:(?:MGA\s*)?PA[NG]{1,2}ALAN\w*|G[I1L]VEN\s*NA[MN]ES?|F[I1L]RST\s*NA[MN]E)/i,
     {
       validate: isPlausibleNameCandidate,
-      stopAtRe: /(?:G[I1L]TNANG|M[I1L]DDLE|PETSA|BIRTH|TIRAHAN|ADDRESS)/i,
+      stopAtRe: /(?:G[I1L]TNANG|M[I1L]DD[LI1]E|PETSA|BIRTH|TIRAHAN|ADDRESS)/i,
     }
   );
   const middleRaw = extractLabeledField(
     lines,
-    /(?:G[I1L]TNANG(?:\s*APELY[I1L]DO)?|M[I1L]DDLE\s*NA[MN]E)/i,
+    /(?:G[I1L]TNANG(?:\s*APELY[I1L]DO)?|M[I1L]DD[LI1]E\s*NA[MN]E)/i,
     {
       validate: isPlausibleNameCandidate,
       stopAtRe: /(?:PETSA|BIRTH|TIRAHAN|ADDRESS)/i,
@@ -470,14 +538,31 @@ function parsePhilSysOcr(ocrResult) {
   const addressReads = Array.isArray(ocrResult?.addressReads) && ocrResult.addressReads.length
     ? ocrResult.addressReads
     : [addressText];
-  const focusedAddresses = addressReads.map((read) => {
+  const focusedReads = addressReads.map((read) => {
     const readText = typeof read === 'string' ? read : String(read?.text || '');
     const lines = readText.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+    const parsed = parseLinesPass(readText, lines);
     return {
-      text: parseLinesPass(readText, lines).address,
+      text: parsed.address,
+      dateOfBirth: parsed.dateOfBirth,
       confidence: Number(read?.confidence) || 0,
     };
-  }).filter((read) => read.text);
+  });
+  const focusedAddresses = focusedReads.filter((read) => read.text);
+
+  // The focused lower-card OCR can read a small DOB that the full-card passes miss.
+  // Use it only when independent image channels agree on the same valid date.
+  const focusedDateCounts = new Map();
+  for (const read of focusedReads) {
+    if (read.dateOfBirth) {
+      focusedDateCounts.set(read.dateOfBirth, (focusedDateCounts.get(read.dateOfBirth) || 0) + 1);
+    }
+  }
+  const focusedDateVotes = [...focusedDateCounts.entries()].sort((first, second) => second[1] - first[1]);
+  const focusedDateOfBirth = focusedDateVotes[0]?.[1] >= 2 &&
+    focusedDateVotes[0][1] > (focusedDateVotes[1]?.[1] || 0)
+    ? focusedDateVotes[0][0]
+    : null;
 
   // Merge name components across both passes so a missed given/middle name in one pass never reduces fullName to surname alone
   // The luminance pass retains colored/printed fields better; use the watermark-suppressed pass only as fallback.
@@ -498,12 +583,15 @@ function parsePhilSysOcr(ocrResult) {
 
   const extracted = {
     fullName: mergedFullName,
-    dateOfBirth: lumParsed.dateOfBirth || darkParsed.dateOfBirth || null,
+    dateOfBirth: lumParsed.dateOfBirth || darkParsed.dateOfBirth || focusedDateOfBirth,
     address: bestAddressRead(focusedAddresses.length
       ? focusedAddresses
       : [lumParsed.address, darkParsed.address]),
     rawIdNumber: lumParsed.rawIdNumber || darkParsed.rawIdNumber ||
-      extractPhilSysPcn(ocrResult?.pcnText) || extractPhilSysPcn(text) || null,
+      extractPhilSysPcn(ocrResult?.pcnText) || extractPhilSysPcn(text) ||
+      extractPhilSysPcn(ocrResult?.addressText) ||
+      extractPhilSysPcn(addressReads.map((r) => (typeof r === 'string' ? r : r?.text || '')).join('\n')) ||
+      extractPhilSysPcn(ocrResult?.rawText) || null,
   };
 
   return {
@@ -519,6 +607,7 @@ module.exports = {
   idType: ID_TYPE,
   label: LABEL,
   pcnCrop: PCN_CROP,
+  portraitPcnCrop: PORTRAIT_PCN_CROP,
   addressCrop: ADDRESS_CROP,
   parse: parsePhilSysOcr,
 };

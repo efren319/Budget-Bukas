@@ -206,7 +206,7 @@ body.iv-camera-active .iv-seal-shine {
 }
 
 .iv-status-pill.verified {
-  border-color: rgba(52, 199, 89, 0.4);
+  border-color: rgba(52, 199, 89, 0);
   background: rgba(52, 199, 89, 0.14);
   color: var(--success);
 }
@@ -283,7 +283,8 @@ body.iv-camera-active #app-wrapper * {
 }
 
 .iv-modal-box {
-  width: min(600px, 94vw);
+  width: min(700px, calc(100vw - 24px));
+  min-width: 0;
   max-height: 92vh;
   border-radius: var(--radius-xl);
   border: none;
@@ -377,12 +378,14 @@ body.iv-camera-active #app-wrapper * {
   align-items: center;
   justify-content: center;
   gap: 10px;
+  width: 100%;
+  min-width: 0;
   padding: 0;
   margin-bottom: 18px;
   background: transparent;
   border: none;
   border-radius: 0;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
 }
 
 .iv-step-line {
@@ -755,6 +758,53 @@ body.iv-camera-active #app-wrapper * {
   word-break: break-word;
 }
 
+.iv-summary-face-result {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.iv-summary-face-result .iv-summary-val {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.iv-summary-face-result .iv-summary-remove-btn {
+  flex: 0 0 32px;
+}
+
+.iv-summary-remove-btn {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid rgba(255, 59, 92, 0.42);
+  border-radius: 50%;
+  background: rgba(255, 59, 92, 0.08);
+  color: var(--danger, #ff3b5c);
+  cursor: pointer;
+  transition: background 0.18s ease, border-color 0.18s ease, color 0.18s ease;
+}
+
+.iv-summary-remove-btn:hover {
+  border-color: rgba(255, 59, 92, 0.7);
+  background: rgba(255, 59, 92, 0.18);
+}
+
+.iv-summary-remove-btn:focus-visible {
+  outline: 2px solid var(--danger, #ff3b5c);
+  outline-offset: 3px;
+}
+
+.iv-summary-remove-btn svg {
+  width: 15px;
+  height: 15px;
+}
+
 /* ---- Live Camera Stage (Text top inside, :) below oval, 5 vertical steps beside) ---- */
 .iv-camera-stage {
   width: 100%;
@@ -1092,31 +1142,42 @@ html.performance-mode .iv-modal-overlay {
   }
 
   .iv-modal-body {
-    padding: 4px 16px 18px;
+    padding: 4px 10px 18px;
+  }
+
+  .iv-modal-box {
+    width: calc(100vw - 8px);
+    max-width: calc(100vw - 8px);
   }
 
   .iv-stage-stepper {
-    gap: 4px;
-    flex-wrap: nowrap;
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    align-items: center;
+    gap: 0;
+    overflow: visible;
+    max-width: 100%;
+    box-sizing: border-box;
   }
 
   .iv-step-line {
-    flex: 1 1 6px;
-    min-width: 6px;
-    max-width: 14px;
-    width: auto;
+    display: none;
   }
 
   .iv-stage-tab {
-    font-size: 11px;
-    gap: 4px;
-    padding: 2px 1px;
+    width: 100%;
+    min-width: 0;
+    justify-content: center;
+    font-size: clamp(7px, 2vw, 9px);
+    gap: 1px;
+    padding: 2px 0;
   }
 
   .iv-stage-num {
-    width: 18px;
-    height: 18px;
-    font-size: 9.5px;
+    flex: 0 0 15px;
+    width: 15px;
+    height: 15px;
+    font-size: 8px;
   }
 
   .iv-cam-top-overlay {

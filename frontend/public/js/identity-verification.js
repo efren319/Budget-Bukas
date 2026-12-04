@@ -310,9 +310,8 @@
               <li>Your PondoSync account and existing financial permissions will remain completely unaffected.</li>
               <li>You will need to complete verification again if you want the badge back later.</li>
             </ul>
-            <div class="iv-wizard-actions">
-              <button type="button" class="btn btn-secondary" id="iv-remove-cancel">Cancel</button>
-              <button type="button" class="btn btn-danger" id="iv-remove-confirm">Confirm &amp; Remove</button>
+            <div class="iv-wizard-actions iv-actions-center">
+              <button type="button" class="btn btn-danger" id="iv-remove-confirm">Remove</button>
             </div>
           </div>
         `, 'iv-modal-narrow')}
@@ -332,7 +331,6 @@
     document.getElementById('iv-wizard-close')?.addEventListener('click', closeWizardModal);
     document.getElementById('iv-details-close')?.addEventListener('click', closeDetailsModal);
     document.getElementById('iv-remove-close')?.addEventListener('click', closeRemoveConfirmModal);
-    document.getElementById('iv-remove-cancel')?.addEventListener('click', closeRemoveConfirmModal);
     document.getElementById('iv-remove-confirm')?.addEventListener('click', executeRemoveOwnVerification);
 
     ['iv-wizard-modal', 'iv-details-modal', 'iv-remove-modal'].forEach((id) => {
@@ -766,7 +764,7 @@
           canvas.width = Math.round(videoWidth * scale);
           canvas.height = Math.round(videoHeight * scale);
           canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
-          const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.92));
+          const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.93));
           if (closed) return;
           if (!blob) {
             captureButton.disabled = false;
@@ -1054,7 +1052,11 @@
         modal.querySelector('[data-crop-reset]').onclick=()=>{cropPoints=[{x:0,y:0},{x:image.naturalWidth,y:0},{x:image.naturalWidth,y:image.naturalHeight},{x:0,y:image.naturalHeight}];cropOffset={x:0,y:0};draw();};
         modal.querySelector('[data-crop-confirm]').onclick=()=>{
           const p=cropPoints, width=Math.round((Math.hypot(p[1].x-p[0].x,p[1].y-p[0].y)+Math.hypot(p[2].x-p[3].x,p[2].y-p[3].y))/2), height=Math.round((Math.hypot(p[3].x-p[0].x,p[3].y-p[0].y)+Math.hypot(p[2].x-p[1].x,p[2].y-p[1].y))/2);
-          const out=document.createElement('canvas'); out.width=Math.max(1,Math.min(width,2400)); out.height=Math.max(1,Math.min(height,1600)); const ctx=out.getContext('2d');
+          const outScale = Math.min(1, 2200 / Math.max(1, width, height));
+          const out = document.createElement('canvas');
+          out.width = Math.max(1, Math.round(width * outScale));
+          out.height = Math.max(1, Math.round(height * outScale));
+          const ctx = out.getContext('2d');
           drawPerspectiveCrop(ctx, image, p, out.width, out.height);
           out.toBlob(blob=>close(blob?new File([blob],'id-cropped.jpg',{type:'image/jpeg'}):null),'image/jpeg',.94);
         };
@@ -1076,7 +1078,7 @@
         });
         const w = img.naturalWidth || 0;
         const h = img.naturalHeight || 0;
-        const maxDim = 1600;
+        const maxDim = 2000;
         if (!w || !h) return file;
         const scale = Math.min(1, maxDim / w, maxDim / h);
         if (scale === 1 && file.size <= MAX_ID_FILE_BYTES) return file;
@@ -1087,7 +1089,7 @@
         ctx.imageSmoothingEnabled = true;
         ctx.imageSmoothingQuality = 'high';
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.90));
+        const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.93));
         return blob && blob.size > 0 && blob.size < file.size ? blob : file;
       } finally {
         URL.revokeObjectURL(objectUrl);
@@ -1120,26 +1122,32 @@
         return response;
       };
       let res;
+      let usedOriginalImage = false;
       try {
         res = await sendImage(selectedIdFile);
       } catch (error) {
         const retryOriginal = selectedOriginalIdFile && selectedOriginalIdFile !== selectedIdFile &&
-          /could not read sufficient text/i.test(error.message || '');
+          /could not (?:read|recognize)/i.test(error.message || '');
         if (!retryOriginal) throw error;
         res = await sendImage(selectedOriginalIdFile);
+        usedOriginalImage = true;
       }
       const cropSummary = res?.data;
-      const cropNeedsRetry = selectedOriginalIdFile && selectedOriginalIdFile !== selectedIdFile &&
+      const cropNeedsRetry = !usedOriginalImage && selectedOriginalIdFile && selectedOriginalIdFile !== selectedIdFile &&
         (!cropSummary?.maskedIdNumber || !cropSummary?.dateOfBirth || !cropSummary?.address || cropSummary?.nameMatchResult === 'mismatch');
       if (cropNeedsRetry) {
-        const originalResponse = await sendImage(selectedOriginalIdFile);
-        const originalSummary = originalResponse?.data;
-        const scoreSummary = (summary) => [
-          Boolean(summary?.extractedName), Boolean(summary?.dateOfBirth),
-          Boolean(summary?.address), Boolean(summary?.maskedIdNumber),
-          summary?.nameMatchResult === 'matched',
-        ].filter(Boolean).length;
-        if (scoreSummary(originalSummary) >= scoreSummary(cropSummary)) res = originalResponse;
+        try {
+          const originalResponse = await sendImage(selectedOriginalIdFile);
+          const originalSummary = originalResponse?.data;
+          const scoreSummary = (summary) => [
+            Boolean(summary?.extractedName), Boolean(summary?.dateOfBirth),
+            Boolean(summary?.address), Boolean(summary?.maskedIdNumber),
+            summary?.nameMatchResult === 'matched',
+          ].filter(Boolean).length;
+          if (scoreSummary(originalSummary) >= scoreSummary(cropSummary)) res = originalResponse;
+        } catch {
+          // Keep the working crop scan result when uncropped background fallback fails OCR.
+        }
       }
       if (!res || !res.success) {
         throw new Error(res?.message || 'Failed to scan ID.');
@@ -1814,11 +1822,7 @@
           </div>
         </div>
         <p class="iv-disclaimer-note">${esc(config.disclaimer)}</p>
-        <div class="iv-wizard-actions">
-          <button type="button" class="btn btn-primary" id="iv-details-ok">Close</button>
-        </div>
       `;
-      body.querySelector('#iv-details-ok')?.addEventListener('click', closeDetailsModal);
       if (typeof lucide !== 'undefined') lucide.createIcons();
       return;
     }
@@ -1842,9 +1846,7 @@
     } catch (err) {
       body.innerHTML = `
         <div class="iv-settings-alert" style="border-color:rgba(255,59,92,0.4); background:rgba(255,59,92,0.1);">${esc(err.message || 'Failed to load details.')}</div>
-        <div class="iv-wizard-actions"><button type="button" class="btn btn-secondary" id="iv-details-err-close">Close</button></div>
       `;
-      body.querySelector('#iv-details-err-close')?.addEventListener('click', closeDetailsModal);
     }
     if (typeof lucide !== 'undefined') lucide.createIcons();
   }
@@ -1903,21 +1905,20 @@
         </div>
         <div class="iv-summary-item">
           <span class="iv-summary-label">Face Comparison Result</span>
-          <span class="iv-summary-val">${esc(faceLabel)}</span>
+          <div class="iv-summary-face-result">
+            <span class="iv-summary-val">${esc(faceLabel)}</span>
+            ${!isAdminMode && v.status === 'verified' ? `
+            <button type="button" class="iv-summary-remove-btn" id="iv-owner-remove-btn" aria-label="Remove Verification" title="Remove Verification">
+              <i data-lucide="trash-2"></i>
+            </button>
+            ` : ''}
+          </div>
         </div>
       </div>
 
       <p class="iv-disclaimer-note">${esc(config.disclaimer)}</p>
-
-      <div class="iv-wizard-actions">
-        ${!isAdminMode && v.status === 'verified' ? `
-          <button type="button" class="btn btn-outline-danger" id="iv-owner-remove-btn"><i data-lucide="trash-2"></i> Remove Verification</button>
-        ` : ''}
-        <button type="button" class="btn btn-primary" id="iv-details-close-btn">Close</button>
-      </div>
     `;
 
-    body.querySelector('#iv-details-close-btn')?.addEventListener('click', closeDetailsModal);
     body.querySelector('#iv-owner-remove-btn')?.addEventListener('click', () => {
       closeDetailsModal();
       openRemoveConfirmModal();

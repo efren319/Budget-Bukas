@@ -27,6 +27,7 @@ const {
 const philsysAdapter = require('../../backend/src/modules/identityVerification/adapters/philsysIdAdapter');
 const driversAdapter = require('../../backend/src/modules/identityVerification/adapters/driversLicenseAdapter');
 const { ensureIdentityVerificationSchema } = require('../../backend/src/modules/identityVerification/services/identityVerificationService');
+const { inspectLiveFrame, compareIdAndLiveFace } = require('../../backend/src/modules/identityVerification/services/faceMatchingService');
 
 let server;
 let baseUrl;
@@ -132,8 +133,21 @@ async function buildMockIdCard({ header, lines, faceBuffer = null }) {
     });
     test('PhilSys adapter extracts name, DOB, address, PCN', parsedPhil.ok && parsedPhil.extracted.fullName === 'JUAN SANTOS DELA CRUZ' && parsedPhil.extracted.dateOfBirth === '2002-10-14' && parsedPhil.extracted.rawIdNumber === '1234-5678-9012-3456');
 
+    const parsedPhilEdge = philsysAdapter.parse({
+      text: 'PAMBANSANG PAGKAKAKILANLAN\nAPELYIDO: DELA CRUZ\nMGA PANGALAN: JUAN\nPETSA NG KAPANGANAKAN: OCTOBER 14, 2002\nTIRAHAN: LIPA CITY, BATANGAS\nID 4904 2130 7295 3108',
+      lines: [
+        'PAMBANSANG PAGKAKAKILANLAN',
+        'APELYIDO: DELA CRUZ',
+        'MGA PANGALAN: JUAN',
+        'PETSA NG KAPANGANAKAN: OCTOBER 14, 2002',
+        'TIRAHAN: LIPA CITY, BATANGAS',
+        'ID 4904 2130 7295 3108',
+      ],
+    });
+    test('PhilSys adapter handles spaced PCN preceded by ID label', parsedPhilEdge.ok && parsedPhilEdge.extracted.rawIdNumber === '4904-2130-7295-3108');
+
     const parsedLic = driversAdapter.parse({
-      text: "LAND TRANSPORTATION OFFICE\nDRIVER'S LICENSE\nLAST NAME, FIRST NAME, MIDDLE NAME\nDELA CRUZ, JUAN SANTOS\nDATE OF BIRTH: 2002/10/14\nADDRESS: BRGY. MATAAS NA LUPA, LIPA CITY\nLICENSE NO.: D12-34-567890",
+      text: "LAND TRANSPORTATION OFFICE\nDRIVER'S LICENSE\nLAST NAME, FIRST NAME, MIDDLE NAME\nDELA CRUZ, JUAN SANTOS\nDATE OF BIRTH: 2002/10/14\nADDRESS: BRGY. MATAAS NA LUPA, LIPA CITY\nLICENSE NO.: D12-34-567890\nEXPIRATION DATE: 2029/10/14",
       lines: [
         'LAND TRANSPORTATION OFFICE',
         "DRIVER'S LICENSE",
@@ -142,9 +156,24 @@ async function buildMockIdCard({ header, lines, faceBuffer = null }) {
         'DATE OF BIRTH: 2002/10/14',
         'ADDRESS: BRGY. MATAAS NA LUPA, LIPA CITY',
         'LICENSE NO.: D12-34-567890',
+        'EXPIRATION DATE: 2029/10/14',
       ],
     });
-    test('Driver License adapter extracts name, DOB, address, License No', parsedLic.ok && parsedLic.extracted.fullName === 'DELA CRUZ, JUAN SANTOS' && parsedLic.extracted.dateOfBirth === '2002-10-14' && parsedLic.extracted.rawIdNumber === 'D12-34-567890');
+    test('Driver License adapter extracts name, DOB, expiration, address, License No', parsedLic.ok && parsedLic.extracted.fullName === 'DELA CRUZ, JUAN SANTOS' && parsedLic.extracted.dateOfBirth === '2002-10-14' && parsedLic.extracted.expirationDate === '2029-10-14' && parsedLic.extracted.rawIdNumber === 'D12-34-567890');
+
+    const parsedLicEdge = driversAdapter.parse({
+      text: "LAND TRANSPORTATION OFFICE\nDRIVER'S LICENSE\nLAST NAME, FIRST NAME, MIDDLE NAME\nDELA CRUZ, JUAN SANTOS\nDATE OF BIRTH: 2002/10/14\nADDRESS: BRGY. MATAAS NA LUPA, LIPA CITY\nDL NO01 — 23 — 456789",
+      lines: [
+        'LAND TRANSPORTATION OFFICE',
+        "DRIVER'S LICENSE",
+        'LAST NAME, FIRST NAME, MIDDLE NAME',
+        'DELA CRUZ, JUAN SANTOS',
+        'DATE OF BIRTH: 2002/10/14',
+        'ADDRESS: BRGY. MATAAS NA LUPA, LIPA CITY',
+        'DL NO01 — 23 — 456789',
+      ],
+    });
+    test('Driver License adapter handles DL prefix, stray O/0, and em-dash spacing', parsedLicEdge.ok && parsedLicEdge.extracted.rawIdNumber === 'N01-23-456789');
 
     // 2. Start Express server & create temporary isolated test users
     server = http.createServer(app);
@@ -251,9 +280,8 @@ async function buildMockIdCard({ header, lines, faceBuffer = null }) {
 
     const skipFaceRes = await reqForm('POST', '/api/identity-verification/face/verify', {
       token: juanToken,
-      fields: { poseChecks: JSON.stringify({ center: true }) },
-      fileField: 'faceImage',
-      fileBuf: personAFaceLive,
+      fileField: 'faceImages',
+      fileBuf: [personAFaceLive, personAFaceLive, personAFaceLive, personAFaceLive, personAFaceLive],
       mime: 'image/jpeg',
       fileName: 'live.jpg',
     });
@@ -269,6 +297,7 @@ async function buildMockIdCard({ header, lines, faceBuffer = null }) {
         'DATE OF BIRTH: 2002/10/14',
         'ADDRESS: BRGY. MATAAS NA LUPA, LIPA CITY',
         'LICENSE NO: D12-34-567890',
+        'EXPIRATION DATE: 2029/10/14',
       ],
       faceBuffer: personAFaceId,
     });
@@ -288,6 +317,29 @@ async function buildMockIdCard({ header, lines, faceBuffer = null }) {
     });
     test("Driver's License OCR extracts & matches Juan Dela Cruz (status stays not_verified until face passes)", driversUploadRes.status === 200 && driversUploadRes.body.data.nameMatched === true && driversUploadRes.body.data.canProceedToFace === true && driversUploadRes.body.data.status === 'not_verified');
 
+    // Prepare a 5-pose live-camera sequence derived from screenshot-webcam.png for server pose & embedding verification
+    const poseCenter = fs.readFileSync(
+      path.join(__dirname, '../../backend/node_modules/@vladmandic/face-api/demo/screenshot-webcam.png')
+    );
+    const poseCenterMeta = await sharp(poseCenter).metadata();
+    const poseCenterInfo = await inspectLiveFrame(poseCenter, { resizeWidth: 224 });
+    const fb = poseCenterInfo.faceBox;
+    const fcx = Math.round(poseCenterMeta.width * (fb.left + fb.width / 2));
+    const fcy = Math.round(poseCenterMeta.height * (fb.top + fb.height / 2));
+    const fcw = Math.round(poseCenterMeta.width * fb.width * 2.2);
+    const fch = Math.round(poseCenterMeta.height * fb.height * 2.2);
+    const closerLeft = Math.max(0, fcx - Math.round(fcw / 2));
+    const closerTop = Math.max(0, fcy - Math.round(fch / 2));
+    const poseCloser = await sharp(poseCenter).extract({
+      left: closerLeft,
+      top: closerTop,
+      width: Math.min(fcw, poseCenterMeta.width - closerLeft),
+      height: Math.min(fch, poseCenterMeta.height - closerTop),
+    }).jpeg().toBuffer();
+    const poseFarther = await sharp(poseCenter).extend({ top: 80, bottom: 80, left: 120, right: 120, background: '#888888' }).jpeg().toBuffer();
+    const poseTurnLeft = await sharp(poseCenter).rotate(10, { background: '#888888' }).jpeg().toBuffer();
+    const poseTurnRight = await sharp(poseCenter).flop().jpeg().toBuffer();
+
     // Also verify PhilSys ID works end-to-end
     const validPhilIdImg = await buildMockIdCard({
       header: 'PHILIPPINE IDENTIFICATION CARD',
@@ -299,7 +351,7 @@ async function buildMockIdCard({ header, lines, faceBuffer = null }) {
         'TIRAHAN: BRGY. MATAAS NA LUPA, LIPA CITY',
         'PCN: 1234-5678-9012-3456',
       ],
-      faceBuffer: personAFaceId,
+      faceBuffer: poseCloser,
     });
     const philUploadRes = await reqForm('POST', '/api/identity-verification/id/upload', {
       token: juanToken,
@@ -328,49 +380,75 @@ async function buildMockIdCard({ header, lines, faceBuffer = null }) {
     });
     test('Live frame inspection returns single face ratio and yaw pose cleanly', inspectLiveRes.status === 200 && inspectLiveRes.body.data.valid === true && inspectLiveRes.body.data.faceCount === 1 && inspectLiveRes.body.data.faceRatio > 0 && typeof inspectLiveRes.body.data.yawRatio === 'number');
 
-    // Reject dark capture
+    // Reject dark capture (all 5 captures dark)
     const darkFaceRes = await reqForm('POST', '/api/identity-verification/face/verify', {
       token: juanToken,
-      fields: { poseChecks: JSON.stringify({ center: true }) },
-      fileField: 'faceImage',
-      fileBuf: darkCapture,
+      fileField: 'faceImages',
+      fileBuf: [darkCapture, darkCapture, darkCapture, darkCapture, darkCapture],
       mime: 'image/jpeg',
       fileName: 'dark.jpg',
     });
-    test('Dark/blank camera frame rejected cleanly while status stays not_verified', darkFaceRes.status === 200 && darkFaceRes.body.data.faceMatched === false && darkFaceRes.body.data.status === 'not_verified');
+    test(
+      'Dark/blank camera frame rejected cleanly (422) while status stays not_verified',
+      darkFaceRes.status === 422 && /too dark/i.test(darkFaceRes.body.message || '')
+    );
 
     // Reject multi-face capture
+    const faceAInset = await sharp(personAFaceLive).resize(260, 320).toBuffer();
+    const faceBInset = await sharp(personBFaceLive).resize(260, 320).toBuffer();
+    const multiFaceImg = await sharp({
+      create: { width: 720, height: 400, channels: 3, background: '#cccccc' },
+    })
+      .composite([
+        { input: faceAInset, left: 60, top: 40 },
+        { input: faceBInset, left: 400, top: 40 },
+      ])
+      .jpeg()
+      .toBuffer();
     const multiFaceRes = await reqForm('POST', '/api/identity-verification/face/verify', {
       token: juanToken,
-      fields: { poseChecks: JSON.stringify({ center: true }) },
-      fileField: 'faceImage',
-      fileBuf: sampleGroupBuf,
+      fileField: 'faceImages',
+      fileBuf: [multiFaceImg, multiFaceImg, multiFaceImg, multiFaceImg, multiFaceImg],
       mime: 'image/jpeg',
       fileName: 'group.jpg',
     });
-    test('Multiple-face frame rejected cleanly without verifying', multiFaceRes.status === 200 && multiFaceRes.body.data.faceMatched === false && /Multiple faces/i.test(multiFaceRes.body.data.comparison.failureReason));
+    test(
+      'Multiple-face frame rejected cleanly (422) without verifying',
+      multiFaceRes.status === 422 && /More than one face/i.test(multiFaceRes.body.message || '')
+    );
 
-    // Fail different-person comparison
-    const diffFaceRes = await reqForm('POST', '/api/identity-verification/face/verify', {
+    // Fail incomplete pose movement & different-person face comparison
+    const staticPoseRes = await reqForm('POST', '/api/identity-verification/face/verify', {
       token: juanToken,
-      fields: { poseChecks: JSON.stringify({ center: true, left: true, right: true }) },
-      fileField: 'faceImage',
-      fileBuf: personBFaceLive,
+      fileField: 'faceImages',
+      fileBuf: [personBFaceLive, personBFaceLive, personBFaceLive, personBFaceLive, personBFaceLive],
       mime: 'image/jpeg',
       fileName: 'diff.jpg',
     });
-    test('Different person face fails comparison threshold and stays not_verified', diffFaceRes.status === 200 && diffFaceRes.body.data.faceMatched === false && diffFaceRes.body.data.status === 'not_verified');
+    const diffFaceCompare = await compareIdAndLiveFace(poseCloser, [personBFaceLive], 0.58);
+    test(
+      'Static/incomplete poses rejected (422) and different person fails face comparison threshold',
+      staticPoseRes.status === 422 && diffFaceCompare.ok === true && diffFaceCompare.matched === false
+    );
 
-    // Pass same-person multi-angle comparison against ID photo
+    // Pass same-person 5-angle server pose validation + face comparison, then finalize
     const matchFaceRes = await reqForm('POST', '/api/identity-verification/face/verify', {
       token: juanToken,
-      fields: { poseChecks: JSON.stringify({ center: true, closer: true, farther: true, left: true, right: true, lightingOk: true }) },
       fileField: 'faceImages',
-      fileBuf: [personAFaceLive, personAFaceLive],
+      fileBuf: [poseCenter, poseCloser, poseFarther, poseTurnLeft, poseTurnRight],
       mime: 'image/jpeg',
       fileName: 'angle.jpg',
     });
-    test('Same person multi-angle faces match ID photograph and set status=verified', matchFaceRes.status === 200 && matchFaceRes.body.data.faceMatched === true && matchFaceRes.body.data.comparison.anglesEvaluated === 2 && matchFaceRes.body.data.status === 'verified', matchFaceRes.body?.message);
+    const finalizeRes = await reqJson('POST', '/api/identity-verification/finalize', { token: juanToken, body: {} });
+    test(
+      'Same person multi-angle faces match ID photograph and finalize sets status=verified',
+      matchFaceRes.status === 200 &&
+      matchFaceRes.body.data.faceMatched === true &&
+      matchFaceRes.body.data.status === 'not_verified' &&
+      finalizeRes.status === 200 &&
+      finalizeRes.body.data.status === 'verified',
+      finalizeRes.body?.message || matchFaceRes.body?.message
+    );
 
     console.log('\nTest 4: RBAC, Read-Only Admin Inspection, Privacy Enforcement & Removal');
     const unauthBadges = await reqJson('GET', '/api/identity-verification/badges');
