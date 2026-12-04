@@ -11,6 +11,10 @@
     not_verified: { label: 'Not Verified', cls: '' },
     verified: { label: 'Verified', cls: 'verified' },
   };
+  const MAX_ID_FILE_BYTES = 5 * 1024 * 1024;
+  const MAX_SOURCE_ID_FILE_BYTES = 12 * 1024 * 1024;
+  const CENTER_STABLE_FRAMES = 6;
+  const DISTANCE_STABLE_FRAMES = 8;
 
   let config = { enabled: false, supportedIds: [], disclaimer: '', privacyNotice: '' };
   let ownStatus = null;
@@ -19,7 +23,7 @@
   let hasInProgressAttempt = false;
 
   // Wizard modal state (kept strictly in memory — never localStorage)
-  let wizardStep = 1; // 1: ID Upload, 2: ID Scanning/Review, 3: Face Reg, 4: Face Matching, 5: Complete
+  let wizardStep = 1; // 1: Upload, 2: Scan, 3: Face capture, 4: Matching, 5: Review, 6: Complete
   let maxReachedStep = 1;
   let selectedIdType = 'philsys_id';
   let selectedIdFile = null;
@@ -45,6 +49,7 @@
   let yawSamples = [];
   let heightSamples = [];
   let centerPoseFrame = null;
+  let poseFrames = {};
 
   function esc(str) {
     return String(str ?? '')
@@ -341,13 +346,15 @@
     });
   }
 
-  // ---- 5-Step Progress Stepper (Cash Flow Report Design) ----
+  // ---- Verification Progress Stepper ----
   function canNavigateToStep(targetStep, activeStep, isBusy = false) {
-    if (isBusy || activeStep === 4 || activeStep === 5) return false;
+    if (isBusy || activeStep === 4 || activeStep === 6) return false;
+    if (targetStep === 4 || targetStep === 6) return false;
     if (targetStep === activeStep || targetStep > maxReachedStep) return false;
     if (targetStep === 3) {
       return ownStatus?.nameMatchResult === 'matched';
     }
+    if (targetStep === 5) return ownStatus?.faceMatchResult === 'matched';
     return true;
   }
 
@@ -357,7 +364,8 @@
       { n: 2, title: 'ID Scan', label: 'Scan' },
       { n: 3, title: 'Face Check', label: 'Face' },
       { n: 4, title: 'Face Match', label: 'Match' },
-      { n: 5, title: 'Verified', label: 'Done' },
+      { n: 5, title: 'Review Information', label: 'Review' },
+      { n: 6, title: 'Verified', label: 'Done' },
     ];
 
     return `
@@ -403,6 +411,7 @@
     yawSamples = [];
     heightSamples = [];
     centerPoseFrame = null;
+    poseFrames = {};
   }
 
   function openWizardModal() {
@@ -459,7 +468,7 @@
     `;
   }
 
-  function buildStep5AvatarHtml() {
+  function buildCompletionAvatarHtml() {
     const user = getOwnerUser();
     const uid = Number(user?.id || 0);
     const fullName = String(user?.name || 'User').trim();
@@ -480,6 +489,35 @@
             ${buildSealSvgHtml()}
           </span>
         </span>
+      </div>
+    `;
+  }
+
+  function renderExtractedInformation(st) {
+    return `
+      <div class="iv-summary-grid">
+        <div class="iv-summary-item">
+          <span class="iv-summary-label">Full Name</span>
+          <span class="iv-summary-val">${esc(st.extractedName || 'Not detected')}</span>
+        </div>
+        <div class="iv-summary-item">
+          <span class="iv-summary-label">Date of Birth / Age</span>
+          <span class="iv-summary-val">${st.dateOfBirth ? `${esc(st.dateOfBirth)}${st.calculatedAge !== null ? ` (${st.calculatedAge} yrs)` : ''}` : 'Not detected'}</span>
+        </div>
+        ${st.idType === 'drivers_license' ? `
+          <div class="iv-summary-item">
+            <span class="iv-summary-label">Expiration Date</span>
+            <span class="iv-summary-val">${esc(st.expirationDate || 'Not detected')}</span>
+          </div>
+        ` : ''}
+        <div class="iv-summary-item">
+          <span class="iv-summary-label">Masked ID Number</span>
+          <span class="iv-summary-val">${esc(st.maskedIdNumber || 'Not detected')}</span>
+        </div>
+        <div class="iv-summary-item full">
+          <span class="iv-summary-label">Address</span>
+          <span class="iv-summary-val">${esc(st.address || 'Not detected')}</span>
+        </div>
       </div>
     `;
   }
@@ -549,12 +587,18 @@
           <div id="iv-id-placeholder" style="${selectedIdPreviewUrl ? 'display:none;' : ''}">
             <i data-lucide="upload" style="width:22px; height:22px; color:var(--gold); margin-bottom:6px;"></i>
             <div style="font-size:0.84rem; font-weight:600; color:var(--text-primary);">Click or drop a photo of your ID</div>
-            <div style="font-size:0.72rem; color:var(--text-muted); margin-top:4px;">JPG, PNG or WebP · max 5 MB · well-lit, nothing covering the text or photo</div>
+            <div style="font-size:0.72rem; color:var(--text-muted); margin-top:4px;">JPG, PNG or WebP · up to 12 MB · resized for scanning · well-lit, nothing covering the text or photo</div>
           </div>
           <div class="iv-upload-preview-wrap" id="iv-id-preview-wrap" style="${selectedIdPreviewUrl ? '' : 'display:none;'}">
             <img id="iv-id-preview-img" class="iv-upload-preview-img" src="${selectedIdPreviewUrl || ''}" alt="Uploaded ID Preview">
             <span style="font-size:0.72rem; color:var(--gold-light);">Click or drop another image to replace</span>
           </div>
+        </div>
+        <div class="iv-capture-actions">
+          <button type="button" class="btn btn-secondary" id="iv-id-camera-button">
+            <i data-lucide="camera"></i> Take a photo
+          </button>
+          <span>or use the upload area above</span>
         </div>
 
         <label class="iv-consent-check">
@@ -589,6 +633,7 @@
       });
 
       const fileInput = body.querySelector('#iv-id-file-input');
+      const cameraButton = body.querySelector('#iv-id-camera-button');
       const dropzone = body.querySelector('#iv-id-dropzone');
       const consentBox = body.querySelector('#iv-consent-checkbox');
       const submitBtn = body.querySelector('#iv-step1-submit');
@@ -603,13 +648,17 @@
           renderWizardStep('Unsupported file format. Please select a JPG, PNG, or WebP image.');
           return;
         }
-        if (file.size > 5 * 1024 * 1024) {
-          renderWizardStep('Uploaded image exceeds the 5 MB limit. Please upload a smaller image.');
+        if (file.size > MAX_SOURCE_ID_FILE_BYTES) {
+          renderWizardStep('Image exceeds the 12 MB limit. Please take or upload a smaller photo.');
           return;
         }
         try {
           selectedOriginalIdFile = file;
-          const cropped = await cropUploadedId(file);
+          const cropSource = file.size > MAX_ID_FILE_BYTES ? await prepareIdUploadBlob(file) : file;
+          if (cropSource.size > MAX_ID_FILE_BYTES) {
+            throw new Error('This photo is still larger than 5 MB after resizing. Please use a smaller image.');
+          }
+          const cropped = await cropUploadedId(cropSource);
           if (!cropped) { selectedOriginalIdFile = null; return; }
           if (selectedIdPreviewUrl) URL.revokeObjectURL(selectedIdPreviewUrl);
           selectedIdFile = cropped;
@@ -619,6 +668,115 @@
         } catch (error) {
           renderWizardStep(error.message || 'Could not crop this image.');
         }
+      };
+
+      const openIdCamera = async () => {
+        if (cameraButton?.disabled) return;
+        if (!navigator.mediaDevices?.getUserMedia) {
+          renderWizardStep('Camera access is unavailable. Use HTTPS or localhost, or upload a photo instead.');
+          return;
+        }
+        cameraButton.disabled = true;
+
+        const overlay = document.createElement('div');
+        overlay.className = 'iv-id-camera-modal';
+        overlay.innerHTML = `
+          <div class="iv-id-camera-dialog" role="dialog" aria-modal="true" aria-labelledby="iv-id-camera-title">
+            <div class="iv-id-camera-header">
+              <div>
+                <h3 id="iv-id-camera-title">Capture your ID</h3>
+                <p>Show the full front of your ID and avoid glare.</p>
+              </div>
+              <button type="button" class="iv-crop-close" data-id-camera-close aria-label="Close">&times;</button>
+            </div>
+            <video class="iv-id-camera-video" autoplay playsinline muted></video>
+            <p class="iv-id-camera-status" aria-live="polite">Starting camera…</p>
+            <div class="iv-id-camera-actions">
+              <button type="button" class="btn btn-secondary" data-id-camera-close>Cancel</button>
+              <button type="button" class="btn btn-primary iv-primary-pill" data-id-camera-capture disabled>Capture photo</button>
+            </div>
+          </div>
+        `;
+        document.body.appendChild(overlay);
+        window.dispatchEvent(new Event('pondosync-pause-3d'));
+
+        const video = overlay.querySelector('video');
+        const status = overlay.querySelector('.iv-id-camera-status');
+        const captureButton = overlay.querySelector('[data-id-camera-capture]');
+        let stream = null;
+        let closed = false;
+
+        const close = () => {
+          if (closed) return;
+          closed = true;
+          stream?.getTracks().forEach((track) => track.stop());
+          overlay.remove();
+          if (cameraButton?.isConnected) cameraButton.disabled = false;
+          window.dispatchEvent(new Event('pondosync-resume-3d'));
+        };
+
+        overlay.querySelectorAll('[data-id-camera-close]').forEach((button) => {
+          button.addEventListener('click', close);
+        });
+        overlay.addEventListener('click', (event) => {
+          if (event.target === overlay) close();
+        });
+
+        try {
+          try {
+            stream = await navigator.mediaDevices.getUserMedia({
+              video: {
+                facingMode: { ideal: 'environment' },
+                width: { ideal: 1920 },
+                height: { ideal: 1080 },
+              },
+              audio: false,
+            });
+          } catch {
+            stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+          }
+
+          if (closed) {
+            stream.getTracks().forEach((track) => track.stop());
+            return;
+          }
+
+          video.srcObject = stream;
+          await video.play();
+          captureButton.disabled = false;
+          status.textContent = 'Center the ID, hold steady, then capture.';
+        } catch {
+          close();
+          renderWizardStep('Could not open the camera. Allow camera access or use the upload area instead.');
+          return;
+        }
+
+        captureButton.addEventListener('click', async () => {
+          const videoWidth = video.videoWidth;
+          const videoHeight = video.videoHeight;
+          if (!videoWidth || !videoHeight) {
+            status.textContent = 'Waiting for the camera image. Try again in a moment.';
+            return;
+          }
+
+          captureButton.disabled = true;
+          status.textContent = 'Capturing photo…';
+          const scale = Math.min(1, 2000 / videoWidth);
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.round(videoWidth * scale);
+          canvas.height = Math.round(videoHeight * scale);
+          canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
+          const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.92));
+          if (closed) return;
+          if (!blob) {
+            captureButton.disabled = false;
+            status.textContent = 'Could not capture the photo. Please try again.';
+            return;
+          }
+
+          close();
+          await acceptIdFile(new File([blob], 'captured-id.jpg', { type: 'image/jpeg' }));
+        });
       };
 
       consentBox?.addEventListener('change', () => {
@@ -642,7 +800,10 @@
       fileInput?.addEventListener('change', () => {
         const file = fileInput.files?.[0];
         if (file) acceptIdFile(file);
+        fileInput.value = '';
       });
+
+      cameraButton?.addEventListener('click', openIdCamera);
 
       submitBtn?.addEventListener('click', submitIdUploadForScanning);
     } else if (wizardStep === 2) {
@@ -665,32 +826,24 @@
           ${errorHtml}
           ${mismatchAlert}
 
+          <div class="iv-settings-alert" style="border-color:rgba(211,172,119,0.35);">
+            ID scan complete. Review these details now. They will appear again after face matching before you submit.
+          </div>
           <div class="iv-summary-grid">
             <div class="iv-summary-item">
               <span class="iv-summary-label">ID Type</span>
               <span class="iv-summary-val">${esc(st.idTypeLabel || st.idType || '—')}</span>
             </div>
             <div class="iv-summary-item">
-              <span class="iv-summary-label">Masked ID Number</span>
-              <span class="iv-summary-val">${esc(st.maskedIdNumber || 'Not detected')}</span>
-            </div>
-            <div class="iv-summary-item">
-              <span class="iv-summary-label">Full Name</span>
-              <span class="iv-summary-val">${esc(st.extractedName || 'Not detected')}</span>
-            </div>
-            <div class="iv-summary-item">
-              <span class="iv-summary-label">Date of Birth / Age</span>
-              <span class="iv-summary-val">${st.dateOfBirth ? `${esc(st.dateOfBirth)}${st.calculatedAge !== null ? ` (${st.calculatedAge} yrs)` : ''}` : 'Not detected'}</span>
-            </div>
-            <div class="iv-summary-item full">
-              <span class="iv-summary-label">Address</span>
-              <span class="iv-summary-val">${esc(st.address || 'Not detected')}</span>
+              <span class="iv-summary-label">Account Name Check</span>
+              <span class="iv-summary-val">${matched ? 'Matched' : 'Not matched'}</span>
             </div>
           </div>
+          ${renderExtractedInformation(st)}
 
           ${
             matched
-              ? `<div class="iv-wizard-actions iv-actions-center"><button type="button" class="btn btn-primary iv-primary-pill" id="iv-step2-next">Next</button></div>`
+              ? `<div class="iv-wizard-actions iv-actions-center"><button type="button" class="btn btn-primary iv-primary-pill" id="iv-step2-next">Continue to face check</button></div>`
               : ''
           }
         `;
@@ -759,14 +912,27 @@
       `;
     } else if (wizardStep === 5) {
       const st = ownStatus || {};
+      body.innerHTML = `
+        ${renderStepperHtml(5)}
+        ${errorHtml}
+        <h4 style="margin:0 0 5px; color:var(--text-primary);">Review your information</h4>
+        <p style="margin:0 0 16px; font-size:0.78rem; color:var(--text-muted);">These details were read from your ID. Submit to finish verification.</p>
+        ${renderExtractedInformation(st)}
+        <div class="iv-wizard-actions iv-actions-center">
+          <button type="button" class="btn btn-primary iv-primary-pill" id="iv-step5-submit">Submit Verification</button>
+        </div>
+      `;
+      body.querySelector('#iv-step5-submit')?.addEventListener('click', submitFinalVerification);
+    } else if (wizardStep === 6) {
+      const st = ownStatus || {};
       const faceComp = st.faceComparison || {};
       const simPct = faceComp.similarityScore !== null && faceComp.similarityScore !== undefined
         ? `${Math.round(faceComp.similarityScore * 1000) / 10}%`
         : 'Passed';
       body.innerHTML = `
-        ${renderStepperHtml(5, true)}
+        ${renderStepperHtml(6, true)}
         <div class="iv-step5-hero">
-          ${buildStep5AvatarHtml()}
+          ${buildCompletionAvatarHtml()}
           <h4 style="margin:0 0 6px; font-family:var(--font-display); color:var(--gold-light);">Identity verified</h4>
           <p style="margin:0 auto; max-width:380px; font-size:0.82rem; color:var(--text-secondary); line-height:1.45;">
             Your Verified badge is active (${esc(simPct)} face similarity).
@@ -774,7 +940,7 @@
           <p style="margin:6px auto 0; max-width:380px; font-size:0.7rem; color:var(--text-muted);">Similarity is a model score, not a probability of identity.</p>
         </div>
         <div class="iv-wizard-actions iv-actions-center">
-          <button type="button" class="btn btn-primary iv-primary-pill" id="iv-step5-done">Done</button>
+          <button type="button" class="btn btn-primary iv-primary-pill" id="iv-step6-done">Done</button>
         </div>
       `;
       const step5Img = body.querySelector('#iv-step5-pfp-img');
@@ -783,7 +949,7 @@
         step5Img.style.display = 'none';
         if (step5Fallback) step5Fallback.style.display = 'flex';
       });
-      body.querySelector('#iv-step5-done')?.addEventListener('click', closeWizardModal);
+      body.querySelector('#iv-step6-done')?.addEventListener('click', closeWizardModal);
     }
 
     if (typeof lucide !== 'undefined') lucide.createIcons();
@@ -911,8 +1077,9 @@
         const w = img.naturalWidth || 0;
         const h = img.naturalHeight || 0;
         const maxDim = 1600;
-        if (!w || !h || (w <= maxDim && h <= maxDim)) return file;
-        const scale = Math.min(maxDim / w, maxDim / h);
+        if (!w || !h) return file;
+        const scale = Math.min(1, maxDim / w, maxDim / h);
+        if (scale === 1 && file.size <= MAX_ID_FILE_BYTES) return file;
         const canvas = document.createElement('canvas');
         canvas.width = Math.round(w * scale);
         canvas.height = Math.round(h * scale);
@@ -1213,7 +1380,6 @@
   }
 
   async function capturePoseSnapshot(phaseKey) {
-    if (phaseKey !== 'center') return null;
     const video = document.getElementById('iv-camera-video');
     const canvas = document.getElementById('iv-camera-canvas');
     if (!video || !canvas || video.readyState < 2) return null;
@@ -1230,7 +1396,10 @@
     ctx.drawImage(video, 0, 0, cw, ch);
 
     const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.85));
-    if (blob) centerPoseFrame = blob;
+    if (blob) {
+      poseFrames[phaseKey] = blob;
+      if (phaseKey === 'center') centerPoseFrame = blob;
+    }
     return blob;
   }
 
@@ -1307,7 +1476,7 @@
     }
     if (mySessionId !== cameraSessionId || wizardStep !== 3) return;
 
-    updateCameraGuidanceText('Look straight at the camera', 'Center your face inside the oval.');
+    updateCameraGuidanceText('Look straight at the camera', 'Face the camera directly and hold still.');
 
     let blackFrameCount = 0;
     let angleTransitionUntil = 0;
@@ -1411,7 +1580,7 @@
         const yawRatio = obs.yawRatio;
         const centerX = obs.faceCenterX ?? 0.5;
         const minH = posePhase === 'farther' ? 0.16 : 0.20;
-        const maxH = posePhase === 'closer' ? 0.88 : 0.80;
+        const maxH = posePhase === 'closer' ? 0.88 : (posePhase === 'center' ? 0.70 : 0.80);
 
         if (heightRatio < minH) {
           poseConfirmStreak = 0;
@@ -1425,20 +1594,24 @@
           scheduleNextInspect();
           return;
         }
-        if (centerX < 0.20 || centerX > 0.80) {
+        const centerMinX = posePhase === 'center' ? 0.35 : 0.20;
+        const centerMaxX = posePhase === 'center' ? 0.65 : 0.80;
+        if (centerX < centerMinX || centerX > centerMaxX) {
           poseConfirmStreak = 0;
-          updateCameraGuidanceText('Center your face', 'Keep your head inside the darkened oval border.', false);
+          yawSamples = [];
+          heightSamples = [];
+          updateCameraGuidanceText('Center your face', 'Keep your nose in the middle of the oval.', false);
           scheduleNextInspect();
           return;
         }
 
         if (posePhase === 'center') {
-          if (yawRatio >= 0.40 && yawRatio <= 0.60) {
+          if (yawRatio >= 0.44 && yawRatio <= 0.56) {
             poseConfirmStreak += 1;
             yawSamples.push(yawRatio);
             heightSamples.push(heightRatio);
-            updateCameraGuidanceText('Hold steady...', 'Looking straight at camera.', true);
-            if (poseConfirmStreak >= 2) {
+            updateCameraGuidanceText('Hold still...', 'Keeping your face straight for a clear ID match photo.', true);
+            if (poseConfirmStreak >= CENTER_STABLE_FRAMES) {
               poseChecks.center = true;
               baselineYawRatio = yawSamples.reduce((a, b) => a + b, 0) / yawSamples.length;
               baselineHeightRatio = heightSamples.reduce((a, b) => a + b, 0) / heightSamples.length;
@@ -1448,43 +1621,44 @@
               if (mySessionId !== cameraSessionId || wizardStep !== 3) return;
             }
           } else {
-            poseConfirmStreak = Math.max(0, poseConfirmStreak - 1);
-            if (poseConfirmStreak === 0) {
-              yawSamples = [];
-              heightSamples = [];
-            }
-            updateCameraGuidanceText('Look straight at camera', 'Face forward inside the oval.', false);
+            poseConfirmStreak = 0;
+            yawSamples = [];
+            heightSamples = [];
+            updateCameraGuidanceText('Look straight at the camera', 'Keep your eyes and nose facing forward.', false);
           }
         } else if (posePhase === 'closer') {
-          const closerTarget = Math.min(0.62, Math.max(0.41, baselineHeightRatio + 0.07));
+          const closerTarget = baselineHeightRatio + 0.12;
           if (heightRatio >= closerTarget) {
             poseConfirmStreak += 1;
-            updateCameraGuidanceText('Hold closer position...', 'Almost done with this step.', true);
-            if (poseConfirmStreak >= 2) {
+            updateCameraGuidanceText('Hold closer position...', 'Keep this closer distance steady until it confirms.', true);
+            if (poseConfirmStreak >= DISTANCE_STABLE_FRAMES) {
               poseChecks.closer = true;
-              closePeakHeightRatio = Math.max(heightRatio, baselineHeightRatio + 0.07);
+              closePeakHeightRatio = heightRatio;
               await capturePoseSnapshot('closer');
               await advancePose('farther', 'Move farther', 'Pull back slightly from the camera.');
               if (mySessionId !== cameraSessionId || wizardStep !== 3) return;
             }
           } else {
-            poseConfirmStreak = Math.max(0, poseConfirmStreak - 1);
-            updateCameraGuidanceText('Move closer', 'Lean forward until the oval glows green.', false);
+            poseConfirmStreak = 0;
+            updateCameraGuidanceText('Move closer', 'Lean forward until your face is clearly larger in the oval.', false);
           }
         } else if (posePhase === 'farther') {
-          const fartherTarget = Math.max(0.19, Math.min(0.45, closePeakHeightRatio - 0.06));
+          const fartherTarget = Math.max(
+            0.18,
+            Math.min(baselineHeightRatio + 0.06, closePeakHeightRatio - 0.10)
+          );
           if (heightRatio <= fartherTarget) {
             poseConfirmStreak += 1;
-            updateCameraGuidanceText('Hold distance...', 'Distance verified.', true);
-            if (poseConfirmStreak >= 2) {
+            updateCameraGuidanceText('Hold farther position...', 'Keep this distance steady until it confirms.', true);
+            if (poseConfirmStreak >= DISTANCE_STABLE_FRAMES) {
               poseChecks.farther = true;
               await capturePoseSnapshot('farther');
               await advancePose('left', 'Turn left', 'Slowly turn your face to the left.');
               if (mySessionId !== cameraSessionId || wizardStep !== 3) return;
             }
           } else {
-            poseConfirmStreak = Math.max(0, poseConfirmStreak - 1);
-            updateCameraGuidanceText('Move farther', 'Step or lean back until the oval glows green.', false);
+            poseConfirmStreak = 0;
+            updateCameraGuidanceText('Move farther', 'Step back until your face is clearly smaller in the oval.', false);
           }
         } else if (posePhase === 'left') {
           const leftThreshold = Math.max(0.62, baselineYawRatio + 0.13);
@@ -1546,8 +1720,12 @@
 
     try {
       const formData = new FormData();
-      formData.append('faceImage', faceBlob, 'center.jpg');
-      formData.append('poseChecks', JSON.stringify(poseChecks));
+      const captureOrder = ['center', 'closer', 'farther', 'left', 'right'];
+      for (const phase of captureOrder) {
+        const frame = poseFrames[phase];
+        if (!frame) throw new Error('A guided camera view was not saved. Please repeat face capture.');
+        formData.append('faceImages', frame, `${phase}.jpg`);
+      }
 
       const res = await apiUpload('/identity-verification/face/verify', formData);
       if (!res || !res.success) {
@@ -1556,13 +1734,13 @@
 
       ownStatus = res.data;
       if (res.data.faceMatched) {
-        hasInProgressAttempt = false;
+        hasInProgressAttempt = true;
         maxReachedStep = 5;
-        await Promise.all([refreshOwnStatus(), refreshBadges()]);
         renderSettingsSection();
         wizardStep = 5;
         renderWizardStep();
       } else {
+        maxReachedStep = 3;
         renderSettingsSection();
         wizardStep = 3;
         renderWizardStep(res.message || 'Face comparison did not pass. Please try again with clearer lighting.');
@@ -1570,6 +1748,33 @@
     } catch (err) {
       wizardStep = 3;
       renderWizardStep(err.message || 'Could not complete face verification.');
+    } finally {
+      poseFrames = {};
+      centerPoseFrame = null;
+    }
+  }
+
+  async function submitFinalVerification(event) {
+    const submitButton = event?.currentTarget || document.getElementById('iv-step5-submit');
+    if (!submitButton || submitButton.disabled) return;
+    submitButton.disabled = true;
+    submitButton.textContent = 'Submitting...';
+
+    try {
+      const res = await apiPost('/identity-verification/finalize', {});
+      if (!res || !res.success) {
+        throw new Error(res?.message || 'Could not submit your verification.');
+      }
+
+      ownStatus = res.data;
+      hasInProgressAttempt = false;
+      maxReachedStep = 6;
+      await Promise.all([refreshOwnStatus(), refreshBadges()]);
+      renderSettingsSection();
+      wizardStep = 6;
+      renderWizardStep();
+    } catch (err) {
+      renderWizardStep(err.message || 'Could not submit your verification.');
     }
   }
 
@@ -1682,6 +1887,12 @@
           <span class="iv-summary-label">Date of Birth / Calculated Age</span>
           <span class="iv-summary-val">${v.dateOfBirth ? `${esc(v.dateOfBirth)}${v.calculatedAge !== null ? ` (${v.calculatedAge} yrs)` : ''}` : '—'}</span>
         </div>
+        ${v.idType === 'drivers_license' ? `
+          <div class="iv-summary-item">
+            <span class="iv-summary-label">Expiration Date</span>
+            <span class="iv-summary-val">${esc(v.expirationDate || '—')}</span>
+          </div>
+        ` : ''}
         <div class="iv-summary-item full">
           <span class="iv-summary-label">Address</span>
           <span class="iv-summary-val">${esc(v.address || '—')}</span>

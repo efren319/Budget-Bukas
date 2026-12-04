@@ -30,6 +30,7 @@ let analyticsState = {
   endDate: null,
   groupBy: 'month',
   incomeSource: '',
+  expenseCategory: '',
   data: null
 };
 
@@ -469,7 +470,7 @@ function renderMembers(members) {
     container.innerHTML = `
       <div class="empty-state-small" style="text-align: center; padding: 24px var(--space-sm); color: var(--text-secondary); font-size: 0.8rem;">
         <i data-lucide="users" style="width: 24px; height: 24px; margin-bottom: 6px; opacity: 0.4;"></i>
-        <div>No organization members found</div>
+        <div>No officers found</div>
       </div>
     `;
     if (typeof lucide !== 'undefined') lucide.createIcons();
@@ -480,10 +481,10 @@ function renderMembers(members) {
 
   container.innerHTML = members.map(member => {
     const memberId = member.id || 0;
-    const memberName = member.name || 'Member';
+    const memberName = member.name || 'Officer';
     const memberRole = member.role || 'viewer';
     const memberPosition = member.position || '—';
-    const initial = (memberName.trim().charAt(0) || 'M').toUpperCase();
+    const initial = (memberName.trim().charAt(0) || 'O').toUpperCase();
 
     const svgContent = `<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36"><circle cx="18" cy="18" r="18" fill="#221e1a"/><text x="18" y="18" text-anchor="middle" dominant-baseline="central" fill="#d4af37" font-family="sans-serif" font-weight="bold" font-size="14">${initial}</text></svg>`;
     const fallbackSvg = 'data:image/svg+xml;base64,' + btoa(svgContent);
@@ -717,6 +718,27 @@ function initAnalytics() {
   initMobileDateFilterModal();
   syncMemberListHeight();
 
+  const mobileTabTrigger = document.getElementById('analytics-mobile-tab-trigger');
+  const mobileTabOptions = document.getElementById('analytics-mobile-tab-options');
+  mobileTabTrigger?.addEventListener('click', () => {
+    const isOpen = mobileTabOptions?.hidden === false;
+    if (mobileTabOptions) mobileTabOptions.hidden = isOpen;
+    mobileTabTrigger.setAttribute('aria-expanded', String(!isOpen));
+  });
+
+  mobileTabOptions?.addEventListener('click', (event) => {
+    const option = event.target.closest('[data-tab]');
+    if (!option) return;
+    document.querySelector(`.analytics-tab[data-tab="${option.dataset.tab}"]`)?.click();
+  });
+
+  document.addEventListener('click', (event) => {
+    if (!event.target.closest('#analytics-mobile-tab-menu')) {
+      if (mobileTabOptions) mobileTabOptions.hidden = true;
+      mobileTabTrigger?.setAttribute('aria-expanded', 'false');
+    }
+  });
+
   // Tab buttons — instant switching from cached data
   document.querySelectorAll('.analytics-tab').forEach(btn => {
     btn.addEventListener('click', () => {
@@ -726,6 +748,12 @@ function initAnalytics() {
       document.querySelectorAll('.analytics-tab').forEach(b => b.classList.remove('active'));
       btn.classList.add('active');
       analyticsState.tab = newTab;
+      if (analyticsState.data) syncAnalyticsCategoryOptions(analyticsState.data);
+      document.querySelectorAll('.analytics-mobile-tab-option').forEach((option) => {
+        option.classList.toggle('active', option.dataset.tab === newTab);
+      });
+      if (mobileTabOptions) mobileTabOptions.hidden = true;
+      mobileTabTrigger?.setAttribute('aria-expanded', 'false');
       syncMemberListHeight();
 
       // Toggle visibility: reports vs activity vs chart+analysis
@@ -781,18 +809,19 @@ function initAnalytics() {
         if (chartViewBy) chartViewBy.style.display = '';
         if (chartTypeSel) chartTypeSel.style.display = '';
         if (mobileDateBtn) mobileDateBtn.style.display = '';
-        if (incomeFilterWrap) incomeFilterWrap.style.display = newTab === 'income' ? 'flex' : 'none';
+        if (incomeFilterWrap) incomeFilterWrap.style.display = isBreakdownTab ? 'flex' : 'none';
         if (yearSelector) yearSelector.style.display = 'none';
         if (breakdownRow) breakdownRow.style.display = isBreakdownTab ? '' : 'none';
       }
 
-      if (newTab === 'income' && analyticsState.incomeSource) {
+      if ((newTab === 'income' && analyticsState.incomeSource)
+        || (newTab === 'expenses' && analyticsState.expenseCategory)) {
         loadAnalyticsData();
         return;
       }
 
       // ── Instant tab switch: re-render from cached data without API call ──
-      if (analyticsState.data && !analyticsState.data.selectedIncomeSource) {
+      if (analyticsState.data && !analyticsState.data.selectedIncomeSource && !analyticsState.data.selectedExpenseCategory) {
         // Update insight text for the new tab
         const data = analyticsState.data;
         if (data.insights) {
@@ -1025,7 +1054,11 @@ function initAnalytics() {
   });
 
   bindAnalyticsPillDropdown('income-source-trigger', 'income-source-menu', 'income-source-val', 'analytics-income-source-filter', (val) => {
-    analyticsState.incomeSource = val || '';
+    if (analyticsState.tab === 'expenses') {
+      analyticsState.expenseCategory = val || '';
+    } else {
+      analyticsState.incomeSource = val || '';
+    }
     loadAnalyticsData();
   });
 
@@ -1041,7 +1074,11 @@ function initAnalytics() {
   const incomeSourceSelect = document.getElementById('analytics-income-source-filter');
   if (incomeSourceSelect) {
     incomeSourceSelect.addEventListener('change', () => {
-      analyticsState.incomeSource = incomeSourceSelect.value;
+      if (analyticsState.tab === 'expenses') {
+        analyticsState.expenseCategory = incomeSourceSelect.value;
+      } else {
+        analyticsState.incomeSource = incomeSourceSelect.value;
+      }
       loadAnalyticsData();
     });
   }
@@ -1465,13 +1502,16 @@ function hideCalendarTooltip() {
   if (tooltipEl) tooltipEl.style.display = 'none';
 }
 
-function syncIncomeSourceFilterOptions(data) {
+function syncAnalyticsCategoryOptions(data) {
   const select = document.getElementById('analytics-income-source-filter');
   const menu = document.getElementById('income-source-menu');
   const valEl = document.getElementById('income-source-val');
   if ((!select && !menu) || !data || !data.breakdown) return;
-  const sources = data.breakdown.allIncomeSources || (data.breakdown.sources || []).map(s => s.name);
-  const currentVal = analyticsState.incomeSource || '';
+  const isExpenseTab = analyticsState.tab === 'expenses';
+  const sources = isExpenseTab
+    ? (data.breakdown.categories || []).map(category => category.name)
+    : (data.breakdown.allIncomeSources || (data.breakdown.sources || []).map(source => source.name));
+  const currentVal = isExpenseTab ? analyticsState.expenseCategory : analyticsState.incomeSource;
   let selectHtml = '<option value="">All Categories</option>';
   let menuHtml = `<div class="fa-year-option${currentVal === '' ? ' active' : ''}" data-value="">All Categories</div>`;
   let activeLabel = 'All Categories';
@@ -1492,13 +1532,14 @@ function syncIncomeSourceFilterOptions(data) {
 async function loadAnalyticsData() {
   try {
     const activeSource = analyticsState.tab === 'income' ? (analyticsState.incomeSource || '') : '';
-    const cacheKey = `${analyticsState.startDate}_${analyticsState.endDate}_${analyticsState.groupBy}_${activeSource}`;
+    const activeCategory = analyticsState.tab === 'expenses' ? (analyticsState.expenseCategory || '') : '';
+    const cacheKey = `${analyticsState.startDate}_${analyticsState.endDate}_${analyticsState.groupBy}_${activeSource}_${activeCategory}`;
 
     // Check cache first
     if (analyticsCache.has(cacheKey)) {
       const cached = analyticsCache.get(cacheKey);
       analyticsState.data = cached;
-      syncIncomeSourceFilterOptions(cached);
+      syncAnalyticsCategoryOptions(cached);
 
       // Update calendar activity dots with actual database records
       if (cached.calendarActivity) {
@@ -1544,10 +1585,13 @@ async function loadAnalyticsData() {
     if (activeSource) {
       params.set('source', activeSource);
     }
+    if (activeCategory) {
+      params.set('category', activeCategory);
+    }
     const data = await apiGet(`/transactions/dashboard/analytics?${params}`);
     if (!data || !data.success) return;
     analyticsState.data = data.data;
-    syncIncomeSourceFilterOptions(data.data);
+    syncAnalyticsCategoryOptions(data.data);
 
     // Store in cache
     analyticsCache.set(cacheKey, data.data);
@@ -1717,6 +1761,12 @@ function attachAnalyticsChartHoldHandlers(chart) {
 function renderAnalyticsChart(data) {
   if (!data || !data.chart) return;
 
+  const chartRows = data.chart.filter((row) => {
+    if (analyticsState.tab === 'income') return Number(row.income) > 0;
+    if (analyticsState.tab === 'expenses') return Number(row.expenses) > 0;
+    return Number(row.income) > 0 || Number(row.expenses) > 0;
+  });
+
   const canvas = document.getElementById('analytics-chart');
   if (!canvas) return;
   const ctx = canvas.getContext('2d');
@@ -1738,7 +1788,7 @@ function renderAnalyticsChart(data) {
   };
   if (titleEl) titleEl.textContent = titles[analyticsState.tab] || 'Financial Chart';
 
-  const labels = data.chart.map(d => {
+  const labels = chartRows.map(d => {
     if (analyticsState.groupBy === 'month') {
       const [y, m] = d.label.split('-');
       return new Date(y, m - 1).toLocaleString('en', { month: 'short', year: '2-digit' });
@@ -1759,7 +1809,7 @@ function renderAnalyticsChart(data) {
     if (isBar) {
       datasets.push({
         label: 'Income',
-        data: data.chart.map(d => d.income),
+        data: chartRows.map(d => d.income),
         backgroundColor: 'rgba(52, 199, 89, 0.6)',
         borderColor: '#34C759',
         borderWidth: 1,
@@ -1769,7 +1819,7 @@ function renderAnalyticsChart(data) {
       });
       datasets.push({
         label: 'Expenses',
-        data: data.chart.map(d => d.expenses),
+        data: chartRows.map(d => d.expenses),
         backgroundColor: 'rgba(255, 59, 92, 0.5)',
         borderColor: '#FF3B5C',
         borderWidth: 1,
@@ -1783,7 +1833,7 @@ function renderAnalyticsChart(data) {
       gradIncome.addColorStop(1, 'rgba(52, 199, 89, 0.0)');
       datasets.push({
         label: 'Income',
-        data: data.chart.map(d => d.income),
+        data: chartRows.map(d => d.income),
         borderColor: '#34C759',
         backgroundColor: gradIncome,
         borderWidth: 2.5,
@@ -1796,7 +1846,7 @@ function renderAnalyticsChart(data) {
       });
       datasets.push({
         label: 'Expenses',
-        data: data.chart.map(d => d.expenses),
+        data: chartRows.map(d => d.expenses),
         borderColor: '#FF3B5C',
         backgroundColor: 'transparent',
         borderWidth: 2,
@@ -1816,7 +1866,7 @@ function renderAnalyticsChart(data) {
       `;
     }
   } else if (analyticsState.tab === 'expenses') {
-    const chartData = data.chart.map(d => d.expenses);
+    const chartData = chartRows.map(d => d.expenses);
     if (isBar) {
       datasets.push({
         label: 'Expenses',
@@ -1849,7 +1899,7 @@ function renderAnalyticsChart(data) {
       legendEl.innerHTML = `<div class="legend-item"><div class="legend-dot" style="background:#FF3B5C;"></div>Expenses</div>`;
     }
   } else if (analyticsState.tab === 'income') {
-    const chartData = data.chart.map(d => d.income);
+    const chartData = chartRows.map(d => d.income);
     if (isBar) {
       datasets.push({
         label: 'Income',

@@ -230,7 +230,7 @@ function buildAdminUserViewModel(user, avatarTimestamp) {
   const rowClass = user.is_active ? '' : 'inactive-user-row';
   const isNewMember = Boolean(user.must_change_password);
   const newDotHtml = isNewMember
-    ? '<span class="avatar-new-dot" title="New member — must change password"></span>'
+    ? '<span class="avatar-new-dot" title="New account — must change password"></span>'
     : '';
 
   const statusActionText = user.is_active ? 'Deactivate User' : 'Activate User';

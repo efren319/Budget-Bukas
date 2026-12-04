@@ -81,7 +81,7 @@
   <link rel="stylesheet" href="css/base.css?v=2.1">
   <link rel="stylesheet" href="css/layout.css?v=2.1">
   <link rel="stylesheet" href="css/components.css?v=2.13">
-  <link rel="stylesheet" href="css/dashboard.css?v=3.10">
+  <link rel="stylesheet" href="css/dashboard.css?v=3.11">
   <link rel="stylesheet" href="css/financial-activity.css?v=1.8">
   <link rel="stylesheet" href="css/animations.css?v=2.1">
   <link rel="stylesheet" href="css/avatar.css">
@@ -89,7 +89,7 @@
   <link rel="stylesheet" href="css/skeletons.css">
   <link rel="stylesheet" href="css/cashflow-report.css?v=3.16">
   <!-- [OPTIONAL MODULE: Identity Verification] -->
-  <link rel="stylesheet" href="css/identity-verification.css?v=2.1">
+  <link rel="stylesheet" href="css/identity-verification.css?v=2.3">
 
 </head>
 <body>
@@ -279,6 +279,18 @@
       <button class="analytics-tab" data-tab="activity">Financial Activity</button>
     </div>
     <div class="analytics-controls-right">
+      <div class="analytics-mobile-tab-menu" id="analytics-mobile-tab-menu">
+        <button type="button" class="analytics-mobile-tab-trigger" id="analytics-mobile-tab-trigger" aria-label="Choose analytics view" aria-haspopup="menu" aria-expanded="false">
+          <i data-lucide="layout-grid"></i>
+        </button>
+        <div class="analytics-mobile-tab-options" id="analytics-mobile-tab-options" role="menu" hidden>
+          <button type="button" class="analytics-mobile-tab-option active" data-tab="cashflow" role="menuitem">Cash Flow</button>
+          <button type="button" class="analytics-mobile-tab-option" data-tab="expenses" role="menuitem">Expenses</button>
+          <button type="button" class="analytics-mobile-tab-option" data-tab="income" role="menuitem">Income</button>
+          <button type="button" class="analytics-mobile-tab-option" data-tab="reports" role="menuitem">Reports</button>
+          <button type="button" class="analytics-mobile-tab-option" data-tab="activity" role="menuitem">Financial Activity</button>
+        </div>
+      </div>
       <div class="fa-year-dropdown analytics-dropdown-wrap" id="analytics-income-filter-wrap" style="display: none;">
         <select id="analytics-income-source-filter" style="display: none;" aria-hidden="true">
           <option value="">All Categories</option>
@@ -571,7 +583,7 @@
             <!-- Content -->
             <div class="glass-card-content">
               <div class="side-card-header">
-                <h4>Organization Members</h4>
+                <h4>JPCS Officers</h4>
               </div>
               <div class="member-list" id="members-list">
                 <div class="skeleton-flex-row">
@@ -1118,17 +1130,17 @@
               </div>
 
               <div class="ai-suggestion-grid" id="ai-suggestion-grid">
-                <button class="ai-suggest-chip" type="button" data-query="Generate a financial report for October 2025">
+                <button class="ai-suggest-chip" type="button" data-query="Generate a financial report for November 2026">
                   <i data-lucide="file-text"></i>
-                  <span>Generate a financial report for October 2025</span>
+                  <span>Generate a financial report for November 2026</span>
                 </button>
                 <button class="ai-suggest-chip" type="button" data-query="Show me the breakdown of expenses by category">
                   <i data-lucide="pie-chart"></i>
                   <span>Show me the breakdown of expenses by category</span>
                 </button>
-                <button class="ai-suggest-chip" type="button" data-query="Compare our income and expenses for October and November 2025">
+                <button class="ai-suggest-chip" type="button" data-query="Compare our income and expenses for October and November 2026">
                   <i data-lucide="scale"></i>
-                  <span>Compare our income and expenses for October and November 2025</span>
+                  <span>Compare our income and expenses for October and November 2026</span>
                 </button>
               </div>
             </div>
@@ -1249,7 +1261,7 @@
             <!-- Search Bar for User Names -->
             <div class="search-bar" style="max-width: 320px; width: 100%; margin: 0; background: var(--bg-input); border: 1px solid var(--border-color); border-radius: 8px; height: 42px; display: flex; align-items: center; padding: 0 14px;">
               <i data-lucide="search" style="width: 16px; height: 16px; color: var(--text-muted); margin-right: 8px;"></i>
-              <input type="text" id="admin-search-name" placeholder="Search member by name..." style="background: transparent; border: none; outline: none; color: var(--text-primary); font-size: 0.85rem; width: 100%;">
+              <input type="text" id="admin-search-name" placeholder="Search officer by name..." style="background: transparent; border: none; outline: none; color: var(--text-primary); font-size: 0.85rem; width: 100%;">
             </div>
           </div>
         </div>
@@ -1746,17 +1758,17 @@
   <script src="js/api.js?v=2.2"></script>
 
   <script src="js/app.js?v=2.4"></script>
-  <script src="js/dashboard.js?v=3.4"></script>
+  <script src="js/dashboard.js?v=3.9"></script>
   <script src="js/financial-activity.js?v=1.3"></script>
   <script src="js/transactions.js?v=3.7"></script>
   <script src="js/receipts.js?v=1.3"></script>
   <script src="js/chatbot.js?v=1.1"></script>
   <script src="js/cursor-glow.js"></script>
-  <script src="js/admin.js?v=2.8"></script>
+  <script src="js/admin.js?v=2.9"></script>
   <script src="js/vendor/tiptap-editor.bundle.js?v=1.0"></script>
-  <script src="js/cashflow-report.js?v=3.23"></script>
+  <script src="js/cashflow-report.js?v=3.24"></script>
   <!-- [OPTIONAL MODULE: Identity Verification] -->
-  <script src="js/identity-verification.js?v=2.4"></script>
+  <script src="js/identity-verification.js?v=2.9"></script>
   <!-- 3D Dashboard Background Script -->
   <script type="module" src="js/dashboard-3d.js?v=2.2"></script>
   <script>

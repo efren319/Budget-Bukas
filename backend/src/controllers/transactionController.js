@@ -555,6 +555,7 @@ async function getAnalyticsData(req, res) {
     const rawFilterSource = typeof (req.query.source || req.query.incomeCategory) === 'string'
       ? (req.query.source || req.query.incomeCategory).trim()
       : '';
+    const rawFilterCategory = typeof req.query.category === 'string' ? req.query.category.trim() : '';
 
     // Defaults: if no dates provided or if 'all', determine all-time range from DB
     if (!startDate || startDate === 'all' || !endDate || endDate === 'all') {
@@ -586,6 +587,9 @@ async function getAnalyticsData(req, res) {
     const filterSource = (tab === 'income' && rawFilterSource && rawFilterSource.toLowerCase() !== 'all')
       ? rawFilterSource
       : '';
+    const filterExpenseCategory = (tab === 'expenses' && rawFilterCategory && rawFilterCategory.toLowerCase() !== 'all')
+      ? rawFilterCategory
+      : '';
 
     // Calculate previous period (same duration, immediately before startDate)
     const start = new Date(startDate);
@@ -614,12 +618,38 @@ async function getAnalyticsData(req, res) {
     }
 
     const incomeJoinSql = filterSource ? ' LEFT JOIN income inc ON inc.transaction_id = t.id' : '';
+    const expenseJoinSql = filterExpenseCategory ? ' LEFT JOIN expenses filtered_exp ON filtered_exp.transaction_id = t.id' : '';
     const incomeAmountExpr = filterSource
       ? "CASE WHEN t.type = 'income' AND LOWER(TRIM(COALESCE(inc.source, ''))) = LOWER(?) THEN t.amount ELSE 0 END"
       : "CASE WHEN t.type = 'income' THEN t.amount ELSE 0 END";
-    const summaryParams = filterSource ? [filterSource, startDate, endDate] : [startDate, endDate];
-    const prevParams = filterSource ? [filterSource, prevStartDate, prevEndDate] : [prevStartDate, prevEndDate];
-    const chartParams = filterSource ? [filterSource, startDate, endDate] : [startDate, endDate];
+    const expenseAmountExpr = filterExpenseCategory
+      ? "CASE WHEN t.type = 'expense' AND LOWER(TRIM(COALESCE(NULLIF(filtered_exp.category, ''), 'Uncategorized'))) = LOWER(?) THEN t.amount ELSE 0 END"
+      : "CASE WHEN t.type = 'expense' THEN t.amount ELSE 0 END";
+    const makeRangeParams = (rangeStart, rangeEnd) => [
+      ...(filterSource ? [filterSource] : []),
+      ...(filterExpenseCategory ? [filterExpenseCategory] : []),
+      rangeStart,
+      rangeEnd
+    ];
+    const summaryParams = makeRangeParams(startDate, endDate);
+    const prevParams = makeRangeParams(prevStartDate, prevEndDate);
+    const chartConditions = [];
+    const chartFilterParams = [];
+    if (tab === 'expenses') {
+      chartConditions.push("t.type = 'expense'");
+      if (filterExpenseCategory) {
+        chartConditions.push("LOWER(TRIM(COALESCE(NULLIF(filtered_exp.category, ''), 'Uncategorized'))) = LOWER(?)");
+        chartFilterParams.push(filterExpenseCategory);
+      }
+    } else if (tab === 'income') {
+      chartConditions.push("t.type = 'income'");
+      if (filterSource) {
+        chartConditions.push("LOWER(TRIM(COALESCE(inc.source, ''))) = LOWER(?)");
+        chartFilterParams.push(filterSource);
+      }
+    }
+    const chartFilterSql = chartConditions.length ? ` AND ${chartConditions.join(' AND ')}` : '';
+    const chartParams = [...makeRangeParams(startDate, endDate), ...chartFilterParams];
 
     // ── 2. Run Database Queries in One Consolidated Parallel Batch ──
     const [
@@ -633,8 +663,8 @@ async function getAnalyticsData(req, res) {
       pool.query(`
         SELECT
           COALESCE(SUM(${incomeAmountExpr}), 0) AS "totalIncome",
-          COALESCE(SUM(CASE WHEN t.type = 'expense' THEN t.amount ELSE 0 END), 0) AS "totalExpenses"
-        FROM transactions t${incomeJoinSql}
+          COALESCE(SUM(${expenseAmountExpr}), 0) AS "totalExpenses"
+        FROM transactions t${incomeJoinSql}${expenseJoinSql}
         WHERE t.date >= ? AND t.date <= ?
       `, summaryParams),
       // B. Cumulative remaining balance up to endDate
@@ -649,8 +679,8 @@ async function getAnalyticsData(req, res) {
       pool.query(`
         SELECT
           COALESCE(SUM(${incomeAmountExpr}), 0) AS "prevTotalIncome",
-          COALESCE(SUM(CASE WHEN t.type = 'expense' THEN t.amount ELSE 0 END), 0) AS "prevTotalExpenses"
-        FROM transactions t${incomeJoinSql}
+          COALESCE(SUM(${expenseAmountExpr}), 0) AS "prevTotalExpenses"
+        FROM transactions t${incomeJoinSql}${expenseJoinSql}
         WHERE t.date >= ? AND t.date <= ?
       `, prevParams),
       // D. Chart aggregated series
@@ -658,9 +688,9 @@ async function getAnalyticsData(req, res) {
         SELECT
           ${chartLabelExpr} AS label,
           COALESCE(SUM(${incomeAmountExpr}), 0) AS income,
-          COALESCE(SUM(CASE WHEN t.type = 'expense' THEN t.amount ELSE 0 END), 0) AS expenses
-        FROM transactions t${incomeJoinSql}
-        WHERE t.date >= ? AND t.date <= ?
+          COALESCE(SUM(${expenseAmountExpr}), 0) AS expenses
+        FROM transactions t${incomeJoinSql}${expenseJoinSql}
+        WHERE t.date >= ? AND t.date <= ?${chartFilterSql}
         GROUP BY ${chartGroupExpr}
         ORDER BY ${chartGroupExpr}
       `, chartParams),
@@ -728,6 +758,7 @@ async function getAnalyticsData(req, res) {
     let topExpense = null;
     let topIncome = null;
     const filterSourceLower = filterSource.toLowerCase();
+    const filterExpenseCategoryLower = filterExpenseCategory.toLowerCase();
 
     for (const tx of periodTx) {
       const amt = parseFloat(tx.amount);
@@ -738,7 +769,9 @@ async function getAnalyticsData(req, res) {
         c.total += amt;
         c.count += 1;
 
-        if (!topExpense || amt > topExpense.amount) {
+        const matchesCategory = !filterExpenseCategory
+          || cat.trim().toLowerCase() === filterExpenseCategoryLower;
+        if (matchesCategory && (!topExpense || amt > topExpense.amount)) {
           topExpense = { id: tx.id, amount: amt, label: cat, description: tx.description, date: tx.date };
         }
       } else if (tx.type === 'income') {
@@ -796,7 +829,7 @@ async function getAnalyticsData(req, res) {
           description: t.description || null
         })),
       expenses: descTx
-        .filter(t => t.type === 'expense')
+        .filter(t => t.type === 'expense' && (!filterExpenseCategory || (t.category || 'Uncategorized').trim().toLowerCase() === filterExpenseCategoryLower))
         .slice(0, 6)
         .map(t => ({ id: t.id, amount: parseFloat(t.amount), date: t.date, label: t.category, description: t.description }))
     };
@@ -854,6 +887,7 @@ async function getAnalyticsData(req, res) {
       chart,
       breakdown,
       selectedIncomeSource: filterSource,
+      selectedExpenseCategory: filterExpenseCategory,
       topRecords,
       topRecord: tab === 'expenses' ? topExpense : (tab === 'income' ? topIncome : (topExpense || topIncome)),
       recentTransactions,

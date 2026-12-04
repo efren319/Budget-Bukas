@@ -80,11 +80,11 @@ router.post(
   auth,
   controller.requirePersistedUser,
   controller.handleMulterFields(controller.uploadFaceMiddleware, [
-    { name: 'faceImage', maxCount: 1 },
-    { name: 'faceImages', maxCount: 6 },
+    { name: 'faceImages', maxCount: 5 },
   ]),
   controller.verifyFace
 );
+router.post('/finalize', auth, controller.requirePersistedUser, controller.finalizeVerification);
 router.delete('/me', auth, controller.requirePersistedUser, controller.removeMyVerification);
 
 // Authorized administrator read-only verification inspection endpoint

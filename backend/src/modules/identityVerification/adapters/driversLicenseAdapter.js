@@ -85,6 +85,15 @@ function parseDriversLicensePass(text, lines) {
       if (dateOfBirth) break;
     }
   }
+
+  // Extract expiration separately so it cannot be mistaken for date of birth.
+  let expirationDate = null;
+  for (let i = 0; i < lines.length; i += 1) {
+    if (!/\b(?:EXPIRATION|EXPIRY|EXPIRES)\b/i.test(lines[i])) continue;
+    expirationDate = parseFlexibleDate(lines[i])
+      || (i + 1 < lines.length ? parseFlexibleDate(lines[i + 1]) : null);
+    if (expirationDate) break;
+  }
   if (!dateOfBirth) {
     const curYear = new Date().getUTCFullYear();
     for (const line of lines) {
@@ -130,7 +139,7 @@ function parseDriversLicensePass(text, lines) {
     }
   }
 
-  return { fullName, dateOfBirth, address, rawIdNumber };
+  return { fullName, dateOfBirth, expirationDate, address, rawIdNumber };
 }
 
 function parseDriversLicenseOcr(ocrResult) {
@@ -166,6 +175,7 @@ function parseDriversLicenseOcr(ocrResult) {
     extracted: {
       fullName: pickBetterName(darkParsed.fullName, lumParsed.fullName),
       dateOfBirth: darkParsed.dateOfBirth || lumParsed.dateOfBirth || null,
+      expirationDate: darkParsed.expirationDate || lumParsed.expirationDate || null,
       address: darkParsed.address || lumParsed.address || null,
       rawIdNumber: lumParsed.rawIdNumber || darkParsed.rawIdNumber || null,
     },

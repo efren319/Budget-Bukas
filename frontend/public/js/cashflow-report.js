@@ -877,6 +877,7 @@
       handInput.value = '';
       bankInput.value = '';
       state.beginningSplitAuto = false;
+      state.begAutoField = null;
       state.begManual.total = false;
       state.begManual.hand = false;
       state.begManual.bank = false;
@@ -893,6 +894,7 @@
     if (handInput) handInput.value = split ? formatInputNum(split.cashOnHand) : '';
     if (bankInput) bankInput.value = split ? formatInputNum(split.cashOnBank) : '';
     state.beginningSplitAuto = Boolean(split);
+    state.begAutoField = null;
     state.begManual.total = false;
     state.begManual.hand = false;
     state.begManual.bank = false;
@@ -1132,7 +1134,7 @@
           totalEl.value = bank !== null ? formatInputNum(bank) : '';
           if (bank === null) state.begAutoField = null;
         }
-      } else if (total !== null && state.begManual.total && state.begAutoField !== 'total') {
+      } else if (total !== null && state.begAutoField !== 'total') {
         bankEl.value = formatInputNum(round2(total - hand));
         state.begAutoField = 'bank';
         state.begManual.bank = false;
@@ -1148,7 +1150,7 @@
           totalEl.value = hand !== null ? formatInputNum(hand) : '';
           if (hand === null) state.begAutoField = null;
         }
-      } else if (total !== null && state.begManual.total && state.begAutoField !== 'total') {
+      } else if (total !== null && state.begAutoField !== 'total') {
         handEl.value = formatInputNum(round2(total - bank));
         state.begAutoField = 'hand';
         state.begManual.hand = false;

@@ -371,7 +371,7 @@ body.iv-camera-active #app-wrapper * {
   overflow-y: auto;
 }
 
-/* ---- 5-Step Progress Stepper (Matches Cash Flow Report) ---- */
+/* ---- Identity Verification Progress Stepper ---- */
 .iv-stage-stepper {
   display: flex;
   align-items: center;
@@ -613,6 +613,93 @@ body.iv-camera-active #app-wrapper * {
 .iv-upload-zone.drag-over {
   border-color: var(--gold);
   background: rgba(211, 172, 119, 0.08);
+}
+
+.iv-id-camera-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 10060;
+  display: grid;
+  place-items: center;
+  padding: 18px;
+  background: rgba(12, 9, 7, 0.78);
+  backdrop-filter: blur(5px);
+}
+
+.iv-id-camera-dialog {
+  width: min(760px, 100%);
+  max-height: 94vh;
+  overflow: auto;
+  padding: 18px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-lg);
+  background: var(--bg-card);
+  color: var(--text-primary);
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.45);
+}
+
+.iv-id-camera-header {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.iv-id-camera-header h3 {
+  margin: 0 0 4px;
+  font-family: var(--font-display);
+}
+
+.iv-id-camera-header p,
+.iv-id-camera-status {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 0.78rem;
+}
+
+.iv-id-camera-video {
+  display: block;
+  width: 100%;
+  max-height: 62vh;
+  aspect-ratio: 4 / 3;
+  object-fit: contain;
+  border-radius: var(--radius-md);
+  background: #080706;
+}
+
+.iv-id-camera-status {
+  min-height: 1.2em;
+  margin-top: 9px;
+  text-align: center;
+}
+
+.iv-id-camera-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.iv-capture-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 10px 0 14px;
+  color: var(--text-muted);
+  font-size: 0.72rem;
+}
+
+.iv-capture-actions .btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.iv-capture-actions i {
+  width: 15px;
+  height: 15px;
 }
 
 .iv-upload-preview-wrap {

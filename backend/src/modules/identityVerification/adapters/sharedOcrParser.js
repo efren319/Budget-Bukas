@@ -729,7 +729,7 @@ function compareAccountNames(accountName, extractedName, minScore = NAME_MIN_SCO
   return {
     matched: false,
     score,
-    reason: `Extracted name ("${extractedName}") does not match your PondoSync account name ("${accountName}"). Please verify you uploaded your own ID or request an admin review.`,
+    reason: `Extracted name ("${extractedName}") does not match your PondoSync account name ("${accountName}"). Check that this is your ID and that your account name is correct.`,
   };
 }
 

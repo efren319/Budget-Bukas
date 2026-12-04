@@ -196,32 +196,18 @@ async function inspectFaceFrame(req, res) {
 
 // POST /api/identity-verification/face/verify
 async function verifyFace(req, res) {
-  const uploadedFiles = [
-    ...(Array.isArray(req.files?.faceImages) ? req.files.faceImages : []),
-    ...(Array.isArray(req.files?.faceImage) ? req.files.faceImage : []),
-    ...(req.file ? [req.file] : []),
-  ].filter((f) => f && f.buffer);
+  const uploadedFiles = Array.isArray(req.files?.faceImages)
+    ? req.files.faceImages.filter((file) => file && file.buffer)
+    : [];
 
   try {
     if (uploadedFiles.length === 0) {
       return res.status(400).json({ success: false, message: 'Live face capture image is required.' });
     }
 
-    let poseChecks = {};
-    if (req.body?.poseChecks) {
-      try {
-        poseChecks = typeof req.body.poseChecks === 'string'
-          ? JSON.parse(req.body.poseChecks)
-          : req.body.poseChecks;
-      } catch {
-        poseChecks = {};
-      }
-    }
-
     const data = await service.verifyLiveFace({
       userId: req.user.id,
       liveImageBuffers: uploadedFiles.map((f) => f.buffer),
-      poseChecks,
     });
 
     res.json({
@@ -239,6 +225,22 @@ async function verifyFace(req, res) {
     for (const file of uploadedFiles) {
       if (file?.buffer) file.buffer.fill(0);
     }
+  }
+}
+
+// POST /api/identity-verification/finalize
+async function finalizeVerification(req, res) {
+  try {
+    const data = await service.finalizeVerificationForUser({ userId: req.user.id });
+    res.json({
+      success: true,
+      message: 'Identity verification completed successfully.',
+      data,
+    });
+  } catch (err) {
+    const status = err.status || 500;
+    if (status >= 500) console.error('[IdentityVerification] finalizeVerification error:', err);
+    res.status(status).json({ success: false, message: err.message || 'Could not submit your verification.' });
   }
 }
 
@@ -293,6 +295,7 @@ module.exports = {
   uploadAndScanId,
   inspectFaceFrame,
   verifyFace,
+  finalizeVerification,
   removeMyVerification,
   adminGetUserDetails,
 };

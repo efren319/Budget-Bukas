@@ -3778,6 +3778,67 @@ canvas {
   font-weight: 600;
 }
 
+.analytics-mobile-tab-menu {
+  display: none;
+  position: relative;
+  flex: 0 0 auto;
+}
+
+.analytics-mobile-tab-trigger {
+  width: 32px;
+  height: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--gold-light);
+  background: rgba(22, 18, 14, 0.6);
+  border: 1px solid rgba(212, 175, 55, 0.25);
+  border-radius: 50%;
+  cursor: pointer;
+}
+
+.analytics-mobile-tab-trigger svg {
+  width: 16px;
+  height: 16px;
+}
+
+.analytics-mobile-tab-options {
+  position: absolute;
+  z-index: 100;
+  top: calc(100% + 8px);
+  left: 0;
+  min-width: 190px;
+  padding: 5px;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-card, #18120b);
+  border: 1px solid rgba(212, 175, 55, 0.3);
+  border-radius: 12px;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.45);
+}
+
+.analytics-mobile-tab-options[hidden] {
+  display: none !important;
+}
+
+.analytics-mobile-tab-option {
+  padding: 10px 12px;
+  text-align: left;
+  color: var(--text-secondary);
+  background: transparent;
+  border: 0;
+  border-radius: 8px;
+  font: inherit;
+  font-size: 0.82rem;
+  cursor: pointer;
+}
+
+.analytics-mobile-tab-option.active,
+.analytics-mobile-tab-option:hover {
+  color: var(--gold-light);
+  background: rgba(212, 175, 55, 0.14);
+}
+
 /* Chart Type Selector */
 .chart-type-selector {
   display: flex;
@@ -5596,32 +5657,52 @@ body.modal-scroll-locked {
     gap: 10px;
   }
   .analytics-tabs {
-    width: 100%;
-    overflow-x: auto;
-    -webkit-overflow-scrolling: touch;
+    display: none;
+  }
+  .analytics-mobile-tab-menu {
+    display: block;
   }
   .analytics-controls-right,
   .analytics-controls-right.reports-tab-controls {
     display: flex !important;
     width: 100%;
     align-items: center;
-    justify-content: flex-end;
-    gap: 8px;
-    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 5px;
+    flex-wrap: nowrap;
   }
   .analytics-dropdown-wrap {
-    max-width: 100%;
+    flex: 1 1 0;
+    min-width: 0;
+    max-width: none;
   }
   .analytics-dropdown-wrap .fa-year-trigger {
-    max-width: 100%;
+    width: 100%;
+    max-width: none;
+    min-width: 0;
+    padding: 6px 8px;
+    font-size: 0.7rem;
   }
   #income-source-val {
     overflow: hidden;
     text-overflow: ellipsis;
-    max-width: 150px;
+    white-space: nowrap;
+    max-width: 100%;
+  }
+  .chart-type-selector {
+    flex-shrink: 0;
+  }
+  .chart-type-btn {
+    padding: 6px 8px;
+  }
+  .chart-type-btn span {
+    display: none;
   }
   .mobile-date-filter-btn {
     display: inline-flex;
+    width: 32px;
+    height: 32px;
+    flex: 0 0 32px;
   }
   .chart-type-selector {
     align-self: auto;

@@ -68,6 +68,7 @@ async function ensureIdentityVerificationSchema() {
         id_type VARCHAR(50) DEFAULT NULL,
         extracted_name_enc TEXT DEFAULT NULL,
         date_of_birth_enc TEXT DEFAULT NULL,
+        expiration_date_enc TEXT DEFAULT NULL,
         address_enc TEXT DEFAULT NULL,
         masked_id_number VARCHAR(64) DEFAULT NULL,
         protected_id_number_enc TEXT DEFAULT NULL,
@@ -85,6 +86,7 @@ async function ensureIdentityVerificationSchema() {
     `);
     await pool.query('CREATE INDEX IF NOT EXISTS idx_iv_user_id ON identity_verifications (user_id)');
     await pool.query('CREATE INDEX IF NOT EXISTS idx_iv_status ON identity_verifications (verification_status)');
+    await pool.query('ALTER TABLE identity_verifications ADD COLUMN IF NOT EXISTS expiration_date_enc TEXT DEFAULT NULL');
 
     await pool.query(`
       CREATE TABLE IF NOT EXISTS identity_documents (
@@ -195,6 +197,7 @@ function formatVerificationSummary(row, latestFace = null, hasDocument = false) 
       idTypeLabel: null,
       extractedName: null,
       dateOfBirth: null,
+      expirationDate: null,
       calculatedAge: null,
       address: null,
       maskedIdNumber: null,
@@ -211,6 +214,7 @@ function formatVerificationSummary(row, latestFace = null, hasDocument = false) 
   }
 
   const dob = decryptText(row.date_of_birth_enc);
+  const expirationDate = decryptText(row.expiration_date_enc);
   return {
     id: row.id,
     userId: row.user_id,
@@ -219,6 +223,7 @@ function formatVerificationSummary(row, latestFace = null, hasDocument = false) 
     idTypeLabel: getIdTypeLabel(row.id_type),
     extractedName: decryptText(row.extracted_name_enc),
     dateOfBirth: dob,
+    expirationDate,
     calculatedAge: calculateAge(dob),
     address: decryptText(row.address_enc),
     maskedIdNumber: row.masked_id_number || null,
@@ -352,6 +357,28 @@ async function processIdUpload({ userId, accountName, idType, fileBuffer, mimeTy
   }
   const extracted = parsed.extracted || {};
 
+  const requiredFields = [
+    ['fullName', 'full name'],
+    ['dateOfBirth', 'date of birth'],
+    ['address', 'address'],
+    ['rawIdNumber', 'ID number'],
+  ];
+  if (idType === 'drivers_license') requiredFields.push(['expirationDate', 'expiration date']);
+
+  const missingFields = requiredFields
+    .filter(([field]) => !extracted[field])
+    .map(([, label]) => label);
+  if (extracted.rawIdNumber && !maskIdNumber(extracted.rawIdNumber)) {
+    missingFields.push('complete ID number');
+  }
+  if (missingFields.length) {
+    const err = new Error(
+      `Could not read the ${missingFields.join(', ')} from this ID. Check the crop, lighting, and focus, then scan again.`
+    );
+    err.status = 422;
+    throw err;
+  }
+
   const nameMatch = compareAccountNames(accountName, extracted.fullName);
 
   const nextStatus = VERIFICATION_STATUSES.NOT_VERIFIED;
@@ -360,6 +387,7 @@ async function processIdUpload({ userId, accountName, idType, fileBuffer, mimeTy
   const maskedId = maskIdNumber(extracted.rawIdNumber);
   const encName = encryptText(extracted.fullName);
   const encDob = encryptText(extracted.dateOfBirth);
+  const encExpirationDate = encryptText(extracted.expirationDate);
   const encAddress = encryptText(extracted.address);
   const encIdNum = encryptText(extracted.rawIdNumber);
   const encDocBlob = encryptBuffer(fileBuffer);
@@ -371,6 +399,7 @@ async function processIdUpload({ userId, accountName, idType, fileBuffer, mimeTy
     detectedFields: {
       fullName: Boolean(extracted.fullName),
       dateOfBirth: Boolean(extracted.dateOfBirth),
+      expirationDate: Boolean(extracted.expirationDate),
       address: Boolean(extracted.address),
       idNumber: Boolean(maskedId),
     },
@@ -390,6 +419,7 @@ async function processIdUpload({ userId, accountName, idType, fileBuffer, mimeTy
              id_type = ?,
              extracted_name_enc = ?,
              date_of_birth_enc = ?,
+             expiration_date_enc = ?,
              address_enc = ?,
              masked_id_number = ?,
              protected_id_number_enc = ?,
@@ -407,6 +437,7 @@ async function processIdUpload({ userId, accountName, idType, fileBuffer, mimeTy
           adapter.idType,
           encName,
           encDob,
+          encExpirationDate,
           encAddress,
           maskedId,
           encIdNum,
@@ -423,18 +454,19 @@ async function processIdUpload({ userId, accountName, idType, fileBuffer, mimeTy
       const [ins] = await conn.query(
         `INSERT INTO identity_verifications (
            user_id, verification_status, id_type,
-           extracted_name_enc, date_of_birth_enc, address_enc,
+           extracted_name_enc, date_of_birth_enc, expiration_date_enc, address_enc,
            masked_id_number, protected_id_number_enc,
            ocr_readability_status, ocr_diagnostics,
            name_match_result, name_match_score, name_match_reason,
            consent_given_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'readable', ?::jsonb, ?, ?, ?, NOW())`,
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'readable', ?::jsonb, ?, ?, ?, NOW())`,
         [
           userId,
           nextStatus,
           adapter.idType,
           encName,
           encDob,
+          encExpirationDate,
           encAddress,
           maskedId,
           encIdNum,
@@ -471,11 +503,83 @@ async function processIdUpload({ userId, accountName, idType, fileBuffer, mimeTy
   };
 }
 
+async function validateFacePoseCaptures(candidateBuffers) {
+  const expectedCaptureCount = 5;
+  if (candidateBuffers.length !== expectedCaptureCount) {
+    const err = new Error('Please repeat face capture so all five guided camera views can be checked.');
+    err.status = 422;
+    throw err;
+  }
+
+  const captureNames = ['straight-ahead', 'closer', 'farther', 'first turn', 'second turn'];
+  const observations = [];
+  for (let index = 0; index < candidateBuffers.length; index += 1) {
+    // The camera guide evaluates a 224px frame, so validate the same capture size here.
+    const observation = await inspectLiveFrame(candidateBuffers[index], { resizeWidth: 224 });
+    const captureName = captureNames[index];
+    let message = '';
+
+    if (!observation.lightingOk) {
+      message = `The ${captureName} camera view is too dark. Move to brighter lighting and repeat face capture.`;
+    } else if (observation.faceCount > 1) {
+      message = `More than one face was visible in the ${captureName} camera view. Make sure only you are in frame and try again.`;
+    } else if (!observation.valid || observation.faceCount !== 1) {
+      message = `A clear face was not detected in the ${captureName} camera view. Keep your full face in frame and try again.`;
+    }
+
+    if (message) {
+      const err = new Error(message);
+      err.status = 422;
+      throw err;
+    }
+    observations.push(observation);
+  }
+
+  const [center, closer, farther, firstTurn, secondTurn] = observations;
+  if (center.yawRatio < 0.42 || center.yawRatio > 0.58) {
+    const err = new Error('The straight-ahead camera view was not clear. Please repeat face capture.');
+    err.status = 422;
+    throw err;
+  }
+  if (closer.faceRatio < center.faceRatio + 0.05) {
+    const err = new Error('The closer view did not show enough movement. Move toward the camera and hold your position.');
+    err.status = 422;
+    throw err;
+  }
+  if (farther.faceRatio > closer.faceRatio - 0.06) {
+    const err = new Error('The farther view did not show enough movement. Move away from the camera and hold your position.');
+    err.status = 422;
+    throw err;
+  }
+  if (farther.faceRatio > center.faceRatio + 0.12) {
+    const err = new Error('Move back closer to your starting distance for the farther view, then hold still.');
+    err.status = 422;
+    throw err;
+  }
+
+  const turnOffsets = [firstTurn.yawRatio - center.yawRatio, secondTurn.yawRatio - center.yawRatio];
+  if (Math.max(...turnOffsets) < 0.07 || Math.min(...turnOffsets) > -0.07) {
+    const err = new Error('Both side views were not detected. Turn your face in each direction and try again.');
+    err.status = 422;
+    throw err;
+  }
+
+  return {
+    serverValidated: true,
+    center: true,
+    closer: true,
+    farther: true,
+    left: true,
+    right: true,
+    lightingOk: true,
+  };
+}
+
 /**
- * Step 3–4: Compare live camera face capture strictly against uploaded ID photograph.
- * Discards raw captures and biometric descriptors immediately in memory.
+ * Check all five guided camera views on the server, then compare the center view with the ID photo.
+ * Raw camera captures are cleared from memory when the request finishes.
  */
-async function verifyLiveFace({ userId, liveImageBuffer = null, liveImageBuffers = null, poseChecks = {} }) {
+async function verifyLiveFace({ userId, liveImageBuffer = null, liveImageBuffers = null }) {
   await ensureIdentityVerificationSchema();
 
   const candidateBuffers = (
@@ -501,6 +605,11 @@ async function verifyLiveFace({ userId, liveImageBuffer = null, liveImageBuffers
   }
 
   const verif = verifRows[0];
+  if (verif.verification_status === VERIFICATION_STATUSES.VERIFIED) {
+    const err = new Error('This account is already verified. Remove the current verification before starting again.');
+    err.status = 409;
+    throw err;
+  }
   if (verif.name_match_result !== 'matched') {
     const err = new Error('ID name matching must pass before face verification.');
     err.status = 400;
@@ -519,6 +628,7 @@ async function verifyLiveFace({ userId, liveImageBuffer = null, liveImageBuffers
 
   let idBuffer = null;
   let comparison = null;
+  let verifiedPoseChecks = null;
   try {
     idBuffer = decryptBuffer(docRows[0].encrypted_blob);
     if (!idBuffer) {
@@ -527,6 +637,7 @@ async function verifyLiveFace({ userId, liveImageBuffer = null, liveImageBuffers
       throw err;
     }
 
+    verifiedPoseChecks = await validateFacePoseCaptures(candidateBuffers);
     comparison = await compareIdAndLiveFace(idBuffer, candidateBuffers, FACE_MATCH_THRESHOLD);
   } finally {
     if (Buffer.isBuffer(idBuffer)) idBuffer.fill(0);
@@ -534,15 +645,6 @@ async function verifyLiveFace({ userId, liveImageBuffer = null, liveImageBuffers
       if (Buffer.isBuffer(buf)) buf.fill(0);
     }
   }
-
-  const sanitizedPose = {
-    center: Boolean(poseChecks.center),
-    closer: Boolean(poseChecks.closer),
-    farther: Boolean(poseChecks.farther),
-    left: Boolean(poseChecks.left),
-    right: Boolean(poseChecks.right),
-    lightingOk: poseChecks.lightingOk !== false,
-  };
 
   await pool.query(
     `INSERT INTO face_verification_results
@@ -554,7 +656,7 @@ async function verifyLiveFace({ userId, liveImageBuffer = null, liveImageBuffers
       comparison.similarityScore,
       comparison.distance,
       comparison.thresholdUsed,
-      JSON.stringify(sanitizedPose),
+      JSON.stringify(verifiedPoseChecks),
       comparison.failureReason || null,
     ]
   );
@@ -562,9 +664,9 @@ async function verifyLiveFace({ userId, liveImageBuffer = null, liveImageBuffers
   if (comparison.ok && comparison.matched) {
     await pool.query(
       `UPDATE identity_verifications
-       SET verification_status = 'verified',
+       SET verification_status = 'not_verified',
            face_match_result = 'matched',
-           verification_date = NOW()
+           verification_date = NULL
        WHERE id = ?`,
       [verif.id]
     );
@@ -585,6 +687,87 @@ async function verifyLiveFace({ userId, liveImageBuffer = null, liveImageBuffers
     faceMatched: Boolean(comparison.ok && comparison.matched),
     comparison,
   };
+}
+
+/** Mark a verification complete only after the owner reviews the extracted details and submits. */
+async function finalizeVerificationForUser({ userId }) {
+  await ensureIdentityVerificationSchema();
+
+  const conn = await pool.getConnection();
+  let verificationId = null;
+  try {
+    await conn.beginTransaction();
+
+    const [verificationRows] = await conn.query(
+      'SELECT * FROM identity_verifications WHERE user_id = ? FOR UPDATE',
+      [userId]
+    );
+    if (!verificationRows.length) {
+      const err = new Error('Please upload and scan your ID first.');
+      err.status = 400;
+      throw err;
+    }
+
+    const verification = verificationRows[0];
+    verificationId = verification.id;
+    if (verification.verification_status === VERIFICATION_STATUSES.VERIFIED) {
+      await conn.rollback();
+      return getVerificationDetailsForUser(userId);
+    }
+    const [faceRows] = await conn.query(
+      'SELECT comparison_result, pose_checks FROM face_verification_results WHERE verification_id = ? ORDER BY verification_timestamp DESC, id DESC LIMIT 1',
+      [verificationId]
+    );
+    const [documentRows] = await conn.query(
+      "SELECT id FROM identity_documents WHERE verification_id = ? AND document_type = 'id_front' LIMIT 1",
+      [verificationId]
+    );
+
+    const poseChecks = faceRows[0]?.pose_checks || {};
+    const recordedPoses = typeof poseChecks === 'string' ? JSON.parse(poseChecks) : poseChecks;
+    const completeDetails = Boolean(
+      verification.extracted_name_enc &&
+      verification.date_of_birth_enc &&
+      verification.address_enc &&
+      verification.protected_id_number_enc &&
+      verification.masked_id_number &&
+      (verification.id_type !== 'drivers_license' || verification.expiration_date_enc)
+    );
+    const completeFaceCheck = Boolean(
+      faceRows[0]?.comparison_result === 'passed' &&
+      recordedPoses.serverValidated === true &&
+      recordedPoses.center && recordedPoses.closer && recordedPoses.farther &&
+      recordedPoses.left && recordedPoses.right && recordedPoses.lightingOk
+    );
+
+    if (
+      verification.name_match_result !== 'matched' ||
+      !verification.consent_given_at ||
+      !completeDetails ||
+      !documentRows.length ||
+      verification.face_match_result !== 'matched' ||
+      !completeFaceCheck
+    ) {
+      const err = new Error('The ID details or face check are incomplete. Please review the scan and repeat face capture if needed.');
+      err.status = 400;
+      throw err;
+    }
+
+    await conn.query(
+      `UPDATE identity_verifications
+       SET verification_status = 'verified', verification_date = NOW()
+       WHERE id = ?`,
+      [verificationId]
+    );
+    await conn.commit();
+  } catch (err) {
+    await conn.rollback();
+    throw err;
+  } finally {
+    conn.release();
+  }
+
+  return getVerificationDetailsForUser(userId);
 }
 
 /**
@@ -623,6 +806,7 @@ async function removeVerificationForUser({ userId, abandonOnly = false }) {
            id_type = NULL,
            extracted_name_enc = NULL,
            date_of_birth_enc = NULL,
+           expiration_date_enc = NULL,
            address_enc = NULL,
            masked_id_number = NULL,
            protected_id_number_enc = NULL,
@@ -699,6 +883,7 @@ module.exports = {
   processIdUpload,
   inspectLiveCameraFrame,
   verifyLiveFace,
+  finalizeVerificationForUser,
   removeVerificationForUser,
   getAdminVerificationDetails,
 };

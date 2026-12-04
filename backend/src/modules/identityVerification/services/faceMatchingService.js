@@ -166,12 +166,12 @@ async function compareIdAndLiveFace(idImageBuffer, liveImageInput, threshold = F
  * Lightweight (~6-12ms WASM) live webcam frame inspection for real-time Step 3 pose & distance guidance.
  * Uses only the small TinyFaceDetector and TinyLandmark models for live guidance.
  */
-async function inspectLiveFrame(frameBuffer, { skipLandmarks = false } = {}) {
+async function inspectLiveFrame(frameBuffer, { skipLandmarks = false, resizeWidth = 320 } = {}) {
   await ensureInspectModelsLoaded();
 
   const { data, info } = await sharp(frameBuffer)
     .rotate()
-    .resize({ width: 320, fit: 'inside', withoutEnlargement: true })
+    .resize({ width: resizeWidth, fit: 'inside', withoutEnlargement: true })
     .removeAlpha()
     .raw()
     .toBuffer({ resolveWithObject: true });
@@ -210,16 +210,17 @@ async function inspectLiveFrame(frameBuffer, { skipLandmarks = false } = {}) {
 
   const tensor = tf.tensor3d(new Int32Array(data), [height, width, 3], 'int32');
   try {
-    const opts = new faceapi.TinyFaceDetectorOptions({ inputSize: 128, scoreThreshold: 0.35 });
+    // Match the live guide's detector settings to avoid rejecting its accepted snapshots.
+    const opts = new faceapi.TinyFaceDetectorOptions({ inputSize: 192, scoreThreshold: 0.28 });
     const dets = skipLandmarks
       ? await faceapi.detectAllFaces(tensor, opts)
       : await faceapi.detectAllFaces(tensor, opts).withFaceLandmarks(true);
 
     if (!dets || dets.length === 0) {
-      return { ok: true, valid: false, blackFeed: false, lightingOk: true, faceCount: 0, meanLum: Math.round(meanLum) };
+      return { ok: true, valid: false, blackFeed: false, lightingOk: true, faceCount: 0, meanLum: Math.round(meanLum), reason: 'No face was detected.' };
     }
     if (dets.length > 1) {
-      return { ok: true, valid: false, blackFeed: false, lightingOk: true, faceCount: dets.length, meanLum: Math.round(meanLum) };
+      return { ok: true, valid: false, blackFeed: false, lightingOk: true, faceCount: dets.length, meanLum: Math.round(meanLum), reason: 'More than one face was detected.' };
     }
 
     const det = dets[0];
