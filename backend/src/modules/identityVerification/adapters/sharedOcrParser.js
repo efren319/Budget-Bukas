@@ -3,20 +3,43 @@
 // Used by modular government ID adapters.
 // ============================================
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const sharp = require('sharp');
 const { createWorker } = require('tesseract.js');
 const { NAME_MIN_SCORE } = require('../config/identityConfig');
 
+// Keep libvips memory arenas small in 512MB cloud containers while keeping per-op speed high.
+sharp.cache(false);
+sharp.concurrency(1);
+
 const BACKEND_ROOT = path.resolve(__dirname, '../../../../');
 const LOCAL_ENG_TRAINEDDATA = path.join(BACKEND_ROOT, 'eng.traineddata');
+const OCR_CACHE_DIR = os.tmpdir();
 
 // Resized OCR buffers should not inherit unreliable phone-photo DPI metadata.
 const OCR_DPI = '300';
-const OCR_WORKER_IDLE_MS = 90_000;
+const OCR_WORKER_IDLE_MS = 35_000;
+const OCR_INIT_TIMEOUT_MS = 25_000;
+const OCR_PASS_TIMEOUT_MS = 20_000;
+const OCR_TOTAL_BUDGET_MS = 45_000;
 let ocrWorkerPromise = null;
 let ocrIdleTimer = null;
 let ocrQueue = Promise.resolve();
+
+function withTimeout(promise, ms, label) {
+  let timer;
+  return Promise.race([
+    promise.finally(() => { if (timer) clearTimeout(timer); }),
+    new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        const err = new Error(`${label} timed out. Please try again with a clearer, well-lit ID photo.`);
+        err.status = 504;
+        reject(err);
+      }, ms);
+    }),
+  ]);
+}
 
 function scheduleOcrIdleTermination() {
   if (ocrIdleTimer) clearTimeout(ocrIdleTimer);
@@ -41,9 +64,13 @@ function scheduleOcrIdleTermination() {
 async function getOcrWorker() {
   if (!ocrWorkerPromise) {
     const workerOpts = fs.existsSync(LOCAL_ENG_TRAINEDDATA)
-      ? { langPath: BACKEND_ROOT, cachePath: BACKEND_ROOT, cacheMethod: 'none', gzip: false }
-      : { cachePath: BACKEND_ROOT };
-    ocrWorkerPromise = createWorker('eng', 1, workerOpts).catch((err) => {
+      ? { langPath: BACKEND_ROOT, cachePath: OCR_CACHE_DIR, cacheMethod: 'none', gzip: false }
+      : { cachePath: OCR_CACHE_DIR };
+    ocrWorkerPromise = withTimeout(
+      createWorker('eng', 1, workerOpts),
+      OCR_INIT_TIMEOUT_MS,
+      'ID OCR engine startup'
+    ).catch((err) => {
       ocrWorkerPromise = null;
       throw err;
     });
@@ -138,10 +165,10 @@ async function assessImageReadability(buffer) {
 /**
  * Preprocess an ID photo with standard luminance normalization (keeps colored text such as blue PCN).
  */
-async function preprocessForOcr(buffer, { channel = null, threshold = false, clahe = false, contrastStretch = false, width = 1550 } = {}) {
+async function preprocessForOcr(buffer, { channel = null, threshold = false, clahe = false, contrastStretch = false, width = 1350 } = {}) {
   let pipeline = sharp(buffer)
     .rotate()
-    .resize({ width, kernel: 'lanczos3', withoutEnlargement: false, fit: 'inside' });
+    .resize({ width, height: width, kernel: 'lanczos3', withoutEnlargement: false, fit: 'inside' });
 
   if (channel) {
     pipeline = pipeline.extractChannel(channel);
@@ -173,7 +200,7 @@ async function preprocessForOcr(buffer, { channel = null, threshold = false, cla
 async function preprocessDarkInkForOcr(buffer) {
   const { data, info } = await sharp(buffer)
     .rotate()
-    .resize({ width: 1550, kernel: 'lanczos3', withoutEnlargement: false, fit: 'inside' })
+    .resize({ width: 1300, height: 1300, kernel: 'lanczos3', withoutEnlargement: false, fit: 'inside' })
     .removeAlpha()
     .raw()
     .toBuffer({ resolveWithObject: true });
@@ -372,19 +399,29 @@ async function runTesseractOcr(imageBuffer, { adapter = null, accountName = null
   const lumBuf = await preprocessForOcr(imageBuffer, { threshold: false });
 
   return enqueueOcrJob(async () => {
+    const ocrDeadline = Date.now() + OCR_TOTAL_BUDGET_MS;
     let worker = await getOcrWorker();
     const recognizeWithRetry = async (buf, params, opts) => {
       try {
         // Tesseract keeps parameters between calls, so clear crop-specific settings for every pass.
-        await worker.setParameters({ user_defined_dpi: OCR_DPI, tessedit_char_whitelist: '', ...params });
-        return await worker.recognize(buf, {}, opts);
+        await withTimeout(
+          worker.setParameters({ user_defined_dpi: OCR_DPI, tessedit_char_whitelist: '', ...params }),
+          OCR_PASS_TIMEOUT_MS,
+          'OCR configuration'
+        );
+        return await withTimeout(worker.recognize(buf, {}, opts), OCR_PASS_TIMEOUT_MS, 'ID text recognition');
       } catch (err) {
-        // Recover seamlessly if cached WASM worker crashed
+        // Recover seamlessly if cached WASM worker crashed or timed out
         try { await worker.terminate(); } catch {}
         ocrWorkerPromise = null;
+        if (err && err.status === 504) throw err;
         worker = await getOcrWorker();
-        await worker.setParameters({ user_defined_dpi: OCR_DPI, tessedit_char_whitelist: '', ...params });
-        return worker.recognize(buf, {}, opts);
+        await withTimeout(
+          worker.setParameters({ user_defined_dpi: OCR_DPI, tessedit_char_whitelist: '', ...params }),
+          OCR_PASS_TIMEOUT_MS,
+          'OCR configuration'
+        );
+        return withTimeout(worker.recognize(buf, {}, opts), OCR_PASS_TIMEOUT_MS, 'ID text recognition');
       }
     };
 
@@ -410,6 +447,7 @@ async function runTesseractOcr(imageBuffer, { adapter = null, accountName = null
     };
 
     let primaryHasRequiredCore = false;
+    let primaryHasNonIdCore = false;
     // Early exit on unsupported docs or when Pass 1 already captured complete, matching fields
     if (detectUnsupportedDocument(primaryCleanText)) {
       scheduleOcrIdleTermination();
@@ -426,23 +464,22 @@ async function runTesseractOcr(imageBuffer, { adapter = null, accountName = null
       const hasExpirationIfNeeded = adapter.idType !== 'drivers_license' || Boolean(ext.expirationDate);
       const hasAllCore = Boolean(ext.fullName && ext.dateOfBirth && ext.address && ext.rawIdNumber && hasExpirationIfNeeded);
       const nameOk = !accountName || (ext.fullName && compareAccountNames(accountName, ext.fullName).matched);
-      primaryHasRequiredCore = Boolean(
-        quickParsed?.ok && ext.fullName && ext.dateOfBirth && ext.rawIdNumber && hasExpirationIfNeeded && nameOk
-      );
+      primaryHasNonIdCore = Boolean(quickParsed?.ok && ext.fullName && ext.dateOfBirth && ext.address && hasExpirationIfNeeded && nameOk);
+      primaryHasRequiredCore = Boolean(primaryHasNonIdCore && ext.rawIdNumber);
       if (quickParsed?.ok && hasAllCore && nameOk) {
         scheduleOcrIdleTermination();
         return pass1Result;
       }
     }
 
-    // Run watermark-suppressing Dark Ink pass whenever core fields (including ID number / expiration) are still missing
+    // Run watermark-suppressing Dark Ink pass only when core non-ID fields (or name/expiration) are still missing
     let darkInkCleanText = '';
     let darkInkCleanLines = [];
     let darkInkConf = 0;
     let darkInkText = '';
     let combined = primaryCleanText;
     let combinedRaw = primaryText;
-    if (!primaryHasRequiredCore) {
+    if (!primaryHasRequiredCore && !primaryHasNonIdCore && Date.now() < ocrDeadline) {
       const darkInkBuf = await preprocessDarkInkForOcr(imageBuffer);
       const darkInk = await recognizeWithRetry(darkInkBuf, { tessedit_pageseg_mode: '3' }, { text: true, tsv: true });
       darkInkText = String(darkInk?.data?.text || '').trim();
@@ -453,11 +490,8 @@ async function runTesseractOcr(imageBuffer, { adapter = null, accountName = null
       combinedRaw = `${primaryText}\n${darkInkText}`;
     }
 
-    const hasParsedIdNumber = () => {
-      if (!adapter) {
-        return /\b\d{4}[- ]?\d{4}[- ]?\d{4}[- ]?\d{4}\b/.test(combined) || /\b[A-Z]\d{2}[- ]?\d{2}[- ]?\d{6}\b/i.test(combined);
-      }
-      const snapshot = adapter.parse({
+    const getAdapterSnapshot = () => (adapter
+      ? adapter.parse({
         text: combined,
         rawText: combinedRaw,
         lines: toCleanLines(combined),
@@ -465,14 +499,20 @@ async function runTesseractOcr(imageBuffer, { adapter = null, accountName = null
         primaryLines: primaryCleanLines,
         altText: darkInkCleanText,
         altLines: darkInkCleanLines,
-      });
-      return Boolean(snapshot?.extracted?.rawIdNumber);
+      })
+      : null);
+
+    const hasParsedIdNumber = () => {
+      if (!adapter) {
+        return /\b\d{4}[- ]?\d{4}[- ]?\d{4}[- ]?\d{4}\b/.test(combined) || /\b[A-Z]\d{2}[- ]?\d{2}[- ]?\d{6}\b/i.test(combined);
+      }
+      return Boolean(getAdapterSnapshot()?.extracted?.rawIdNumber);
     };
 
     let pcnText = '';
     let pcnCropBuffer = null;
-    // Focused multi-line & red-channel crop recovery when full-card OCR missed the ID number (handles blue ink & watermarks)
-    if ((adapter?.pcnCrop || adapter?.idNumberCrop) && !hasParsedIdNumber()) {
+    // Focused strip recovery when full-card OCR missed the ID number (enhanced CLAHE first, then gray / red fallback)
+    if ((adapter?.pcnCrop || adapter?.idNumberCrop) && !hasParsedIdNumber() && Date.now() < ocrDeadline) {
       try {
         const meta = await sharp(imageBuffer).metadata();
         const { width, height } = getOrientedDimensions(meta);
@@ -486,52 +526,52 @@ async function runTesseractOcr(imageBuffer, { adapter = null, accountName = null
           width: Math.max(1, Math.min(width, Math.round((width || 1) * area.width))),
           height: Math.max(1, Math.min(height, Math.round((height || 1) * area.height))),
         };
-        pcnCropBuffer = await sharp(imageBuffer)
+
+        // 1) Contrast-stretched local CLAHE handles both standard, guilloche, and shiny/laser ID numbers
+        const enhancedCropBuf = await sharp(imageBuffer)
           .rotate()
           .extract(extractOpts)
-          .resize({ width: 1800 })
+          .resize({ width: 1350, height: 1350, fit: 'inside' })
           .grayscale()
-          .normalize()
+          .clahe({ width: 64, height: 64, maxSlope: 4 })
+          .linear(2.1, -145)
           .sharpen()
           .png({ compressionLevel: 1 })
           .toBuffer();
-
-        // Use PSM 6 (multi-line block, NOT PSM 7 single-line) so multi-line headers/labels don't break PCN reading
-        const cropGrayRes = await recognizeWithRetry(pcnCropBuffer, { tessedit_pageseg_mode: '6' }, { text: true });
-        const cropGrayText = String(cropGrayRes?.data?.text || '').trim();
-        if (cropGrayText) {
-          pcnText = cropGrayText;
-          combined += `\n${cropGrayText}`;
-          combinedRaw += `\n${cropGrayText}`;
+        const cropEnhancedRes = await recognizeWithRetry(enhancedCropBuf, { tessedit_pageseg_mode: '6' }, { text: true });
+        const cropEnhancedText = String(cropEnhancedRes?.data?.text || '').trim();
+        if (cropEnhancedText) {
+          pcnText = cropEnhancedText;
+          combined += `\n${cropEnhancedText}`;
+          combinedRaw += `\n${cropEnhancedText}`;
         }
 
-        if (!hasParsedIdNumber()) {
-          // Contrast-stretched local CLAHE on grayscale cleanly lifts faded/laser PCNs off teal/gold guilloche waves
-          const enhancedCropBuf = await sharp(imageBuffer)
+        if (!hasParsedIdNumber() && Date.now() < ocrDeadline) {
+          // 2) Clean normalized grayscale crop (no aggressive CLAHE/linear stretch)
+          pcnCropBuffer = await sharp(imageBuffer)
             .rotate()
             .extract(extractOpts)
-            .resize({ width: 1800 })
+            .resize({ width: 1350, height: 1350, fit: 'inside' })
             .grayscale()
-            .clahe({ width: 64, height: 64, maxSlope: 4 })
-            .linear(2.1, -145)
+            .normalize()
             .sharpen()
             .png({ compressionLevel: 1 })
             .toBuffer();
-          const cropEnhancedRes = await recognizeWithRetry(enhancedCropBuf, { tessedit_pageseg_mode: '6' }, { text: true });
-          const cropEnhancedText = String(cropEnhancedRes?.data?.text || '').trim();
-          if (cropEnhancedText) {
-            pcnText = pcnText ? `${pcnText}\n${cropEnhancedText}` : cropEnhancedText;
-            combined += `\n${cropEnhancedText}`;
-            combinedRaw += `\n${cropEnhancedText}`;
+          const cropGrayRes = await recognizeWithRetry(pcnCropBuffer, { tessedit_pageseg_mode: '6' }, { text: true });
+          const cropGrayText = String(cropGrayRes?.data?.text || '').trim();
+          if (cropGrayText) {
+            pcnText = pcnText ? `${pcnText}\n${cropGrayText}` : cropGrayText;
+            combined += `\n${cropGrayText}`;
+            combinedRaw += `\n${cropGrayText}`;
           }
         }
 
-        if (!hasParsedIdNumber()) {
-          // Red channel + local adaptive CLAHE darkens blue/navy Digital ID ink against warm paper backgrounds
+        if (!hasParsedIdNumber() && Date.now() < ocrDeadline) {
+          // 3) Red channel + local adaptive CLAHE darkens blue/navy Digital ID ink against warm backgrounds
           const redCropBuf = await sharp(imageBuffer)
             .rotate()
             .extract(extractOpts)
-            .resize({ width: 1800 })
+            .resize({ width: 1350, height: 1350, fit: 'inside' })
             .extractChannel('red')
             .normalize()
             .clahe({ width: 80, height: 80, maxSlope: 3 })
@@ -547,11 +587,16 @@ async function runTesseractOcr(imageBuffer, { adapter = null, accountName = null
             combinedRaw += `\n${cropRedText}`;
           }
         }
-      } catch { /* Keep the main OCR result if the optional number crop fails. */ }
+      } catch (cropErr) {
+        if (cropErr && cropErr.status === 504) throw cropErr;
+      }
     }
+
     let addressText = '';
     let addressReads = [];
-    if (adapter?.addressCrop) {
+    const preAddress = getAdapterSnapshot()?.extracted?.address || '';
+    const hasSolidAddress = Boolean(preAddress && preAddress.length >= 14 && /[A-Za-z]{3,}/.test(preAddress));
+    if (adapter?.addressCrop && !hasSolidAddress && Date.now() < ocrDeadline) {
       try {
         const meta = await sharp(imageBuffer).metadata();
         const { width, height } = getOrientedDimensions(meta);
@@ -562,11 +607,12 @@ async function runTesseractOcr(imageBuffer, { adapter = null, accountName = null
           width: Math.max(1, Math.min(width, Math.round((width || 1) * area.width))),
           height: Math.max(1, Math.min(height, Math.round((height || 1) * area.height))),
         };
-        for (const channel of ['green', 'blue', 'gray', 'red']) {
+        for (const channel of ['green', 'gray', 'blue']) {
+          if (Date.now() >= ocrDeadline) break;
           try {
-            let cropPipeline = sharp(imageBuffer).rotate().extract(cropOptions).resize({ width: 2200 });
+            let cropPipeline = sharp(imageBuffer).rotate().extract(cropOptions).resize({ width: 1450, height: 1450, fit: 'inside' });
             cropPipeline = channel === 'gray' ? cropPipeline.grayscale() : cropPipeline.extractChannel(channel);
-            const crop = await cropPipeline.normalize().sharpen().png().toBuffer();
+            const crop = await cropPipeline.normalize().sharpen().png({ compressionLevel: 1 }).toBuffer();
             const addressResult = await recognizeWithRetry(crop, {
               tessedit_pageseg_mode: '6',
             }, { text: true, tsv: true });
@@ -574,20 +620,24 @@ async function runTesseractOcr(imageBuffer, { adapter = null, accountName = null
             const addressLines = buildCleanLinesFromTsv(addressResult?.data?.tsv, addressRawText, { includeConfidence: true });
             addressReads.push({ text: addressLines.lines.join('\n'), confidence: addressLines.confidence });
             if (addressReads.length >= 2 && addressReadsAgree(addressReads, adapter)) break;
-          } catch {
-            // Use the remaining channel reads if one optional crop pass fails.
+          } catch (addrPassErr) {
+            if (addrPassErr && addrPassErr.status === 504) throw addrPassErr;
           }
         }
         addressText = addressReads[0]?.text || '';
-      } catch { /* Keep the full image OCR when the optional address crop fails. */ }
+      } catch (addrErr) {
+        if (addrErr && addrErr.status === 504) throw addrErr;
+      }
     }
-    if (!hasParsedIdNumber()) {
-      // Full-card sparse-text (PSM 11) with contrast-stretched CLAHE and upscaled red-channel fallback handle uncropped & shiny photos
+
+    if (!hasParsedIdNumber() && Date.now() < ocrDeadline) {
+      // Bounded full-card recovery (fast PSM 3 first, compact PSM 11 red-channel fallback if still missing)
       const fallbackPassConfigs = [
-        { psm: '11', buf: await preprocessForOcr(imageBuffer, { clahe: true, contrastStretch: true, width: 2000 }) },
-        { psm: '3', buf: await preprocessForOcr(imageBuffer, { channel: 'red', clahe: true, width: 1950 }) },
+        { psm: '3', buf: await preprocessForOcr(imageBuffer, { clahe: true, contrastStretch: true, width: 1400 }) },
+        { psm: '11', buf: await preprocessForOcr(imageBuffer, { channel: 'red', clahe: true, width: 1200 }) },
       ];
       for (const { psm, buf } of fallbackPassConfigs) {
+        if (Date.now() >= ocrDeadline) break;
         const fbRes = await recognizeWithRetry(buf, { tessedit_pageseg_mode: psm }, { text: true });
         const fbText = String(fbRes?.data?.text || '').trim();
         if (fbText) {

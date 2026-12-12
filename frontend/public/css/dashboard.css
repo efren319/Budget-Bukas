@@ -6069,6 +6069,93 @@ body.modal-scroll-locked {
   pointer-events: none;
 }
 
+/* Membership Fee Academic Period (School Year & Semester) */
+.membership-period-fields {
+  margin-top: 16px;
+  overflow: visible;
+  position: relative;
+  z-index: 3;
+}
+
+.tx-combobox-box {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.tx-combobox-input {
+  padding-right: 40px;
+}
+
+.tx-combobox-toggle {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 30px;
+  height: 30px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-secondary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: color 0.2s ease, background 0.2s ease;
+}
+
+.tx-combobox-toggle:hover {
+  color: var(--gold-light);
+  background: rgba(212, 175, 55, 0.1);
+}
+
+.tx-combobox-toggle i,
+.tx-combobox-toggle svg {
+  width: 16px;
+  height: 16px;
+  transition: transform 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.custom-dropdown.active .tx-combobox-toggle i,
+.custom-dropdown.active .tx-combobox-toggle svg {
+  transform: rotate(180deg);
+  color: var(--gold);
+}
+
+.tx-combobox .dropdown-item {
+  justify-content: space-between;
+}
+
+.tx-sem-hint {
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  font-weight: 400;
+}
+
+.tx-membership-preview {
+  margin-top: 10px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: rgba(212, 175, 55, 0.06);
+  border: 1px solid rgba(212, 175, 55, 0.18);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 0.78rem;
+}
+
+.tx-membership-preview-label {
+  color: var(--text-muted);
+}
+
+.tx-membership-preview-val {
+  color: var(--gold-light);
+  font-weight: 600;
+  word-break: break-word;
+}
+
 /* Receipt Attach Bar */
 .receipt-attach-bar {
   display: flex;

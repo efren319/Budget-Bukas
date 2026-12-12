@@ -3,6 +3,258 @@
 // ============================================
 
 let currentEditId = null;
+let membershipPeriodManual = { sy: false, sem: false };
+
+function formatShortSchoolYear(startYear) {
+  const start = String(startYear % 100).padStart(2, '0');
+  const end = String((startYear + 1) % 100).padStart(2, '0');
+  return `${start}/${end}`;
+}
+
+function deriveAcademicPeriodFromDate(dateStr) {
+  let year;
+  let month;
+  const m = typeof dateStr === 'string' && dateStr.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (m) {
+    year = parseInt(m[1], 10);
+    month = parseInt(m[2], 10);
+  } else {
+    const now = new Date();
+    year = now.getFullYear();
+    month = now.getMonth() + 1;
+  }
+  const isFirstSem = month >= 8;
+  const startYear = isFirstSem ? year : year - 1;
+  return {
+    schoolYear: formatShortSchoolYear(startYear),
+    semester: isFirstSem ? '1st Sem' : '2nd Sem',
+    startYear,
+  };
+}
+
+function isMembershipFeeSelected() {
+  const switchWrap = document.getElementById('tx-type-switch');
+  const activeType = document.querySelector('.type-btn.active');
+  const type = switchWrap ? (switchWrap.dataset.active || 'income') : (activeType ? activeType.dataset.type : 'income');
+  if (type !== 'income') return false;
+  const sourceHidden = document.getElementById('tx-source');
+  const customInput = document.getElementById('tx-source-custom');
+  const srcVal = (sourceHidden && sourceHidden.value && sourceHidden.value !== '__custom__')
+    ? sourceHidden.value.trim()
+    : (customInput ? customInput.value.trim() : '');
+  return srcVal.toLowerCase() === 'membership fee';
+}
+
+function splitMembershipDescription(rawDesc) {
+  const text = typeof rawDesc === 'string' ? rawDesc.trim() : '';
+  if (!text) return { base: '', schoolYear: '', semester: '' };
+
+  const parenMatch = text.match(/^(.*?)\s*\(([^()]+)\)\s*$/);
+  if (parenMatch) {
+    const inner = parenMatch[2].trim();
+    const syMatch = inner.match(/^((?:(?:19|20)?\d{2})\s*[/-]\s*(?:(?:19|20)?\d{2}))(?:\s*[,•|-]\s*(.+))?$/);
+    if (syMatch) {
+      return {
+        base: parenMatch[1].trim(),
+        schoolYear: syMatch[1].replace(/\s*-\s*/g, '/').replace(/\s+/g, ''),
+        semester: (syMatch[2] || '').trim(),
+      };
+    }
+    if (/^(?:1st|2nd)(?:\s+sem(?:ester)?)?$/i.test(inner)) {
+      return { base: parenMatch[1].trim(), schoolYear: '', semester: inner };
+    }
+  }
+
+  const bareSy = text.match(/^((?:(?:19|20)?\d{2})\s*[/-]\s*(?:(?:19|20)?\d{2}))(?:\s*[,•|-]\s*(.+))?$/);
+  if (bareSy) {
+    return {
+      base: '',
+      schoolYear: bareSy[1].replace(/\s*-\s*/g, '/').replace(/\s+/g, ''),
+      semester: (bareSy[2] || '').trim(),
+    };
+  }
+  return { base: text, schoolYear: '', semester: '' };
+}
+
+function composeMembershipDescription(baseDesc, schoolYear, semester) {
+  const parsedBase = splitMembershipDescription(baseDesc).base;
+  const sy = typeof schoolYear === 'string' ? schoolYear.trim() : '';
+  const sem = typeof semester === 'string' ? semester.trim() : '';
+  const tag = [sy, sem].filter(Boolean).join(', ');
+  if (parsedBase && tag) return `${parsedBase} (${tag})`;
+  if (parsedBase) return parsedBase;
+  if (tag) return tag;
+  return null;
+}
+
+function renderMembershipSchoolYearOptions(activeSy, detectedStartYear) {
+  const container = document.getElementById('tx-sy-options');
+  if (!container) return;
+  const years = [];
+  for (let y = detectedStartYear - 2; y <= detectedStartYear + 2; y += 1) {
+    years.push(formatShortSchoolYear(y));
+  }
+  if (activeSy && !years.includes(activeSy)) years.unshift(activeSy);
+
+  const esc = typeof escapeHtml === 'function' ? escapeHtml : (s) => String(s || '');
+  container.innerHTML = years.map((yr) => {
+    const selected = yr === activeSy ? ' selected' : '';
+    return `<div class="dropdown-item${selected}" data-value="${esc(yr)}"><span>${esc(yr)}</span></div>`;
+  }).join('');
+}
+
+function syncMembershipPeriodSelections() {
+  const dateStr = document.getElementById('tx-date')?.value || '';
+  const detected = deriveAcademicPeriodFromDate(dateStr);
+  const syVal = (document.getElementById('tx-membership-sy')?.value || '').trim();
+  const semVal = (document.getElementById('tx-membership-sem')?.value || '').trim();
+
+  renderMembershipSchoolYearOptions(syVal, detected.startYear);
+  document.querySelectorAll('#tx-sem-options .dropdown-item').forEach((item) => {
+    item.classList.toggle('selected', (item.dataset.value || '') === semVal);
+  });
+}
+
+function updateMembershipPreview() {
+  const previewEl = document.getElementById('tx-membership-preview');
+  if (!previewEl) return;
+  const baseDesc = document.getElementById('tx-description')?.value || '';
+  const syVal = document.getElementById('tx-membership-sy')?.value || '';
+  const semVal = document.getElementById('tx-membership-sem')?.value || '';
+  const combined = composeMembershipDescription(baseDesc, syVal, semVal);
+  previewEl.textContent = combined || 'Enter block/section or school year';
+}
+
+function syncAcademicPeriodFromDate({ force = false } = {}) {
+  const dateStr = document.getElementById('tx-date')?.value || '';
+  const detected = deriveAcademicPeriodFromDate(dateStr);
+  const syInput = document.getElementById('tx-membership-sy');
+  const semInput = document.getElementById('tx-membership-sem');
+
+  if (syInput && (force || !membershipPeriodManual.sy)) {
+    syInput.value = detected.schoolYear;
+  }
+  if (semInput && (force || !membershipPeriodManual.sem)) {
+    semInput.value = detected.semester;
+  }
+  syncMembershipPeriodSelections();
+  updateMembershipPreview();
+}
+
+function syncMembershipFieldsVisibility() {
+  const panel = document.getElementById('membership-period-fields');
+  const descLabel = document.getElementById('tx-description-label');
+  const descInput = document.getElementById('tx-description');
+  const switchWrap = document.getElementById('tx-type-switch');
+  const activeType = document.querySelector('.type-btn.active');
+  const type = switchWrap ? (switchWrap.dataset.active || 'income') : (activeType ? activeType.dataset.type : 'income');
+  const active = isMembershipFeeSelected();
+
+  if (panel) panel.classList.toggle('hidden', !active);
+  if (active) {
+    if (descLabel) descLabel.textContent = 'Block / Section (Optional)';
+    if (descInput) descInput.placeholder = 'e.g., BSIT-BA-3104';
+    syncAcademicPeriodFromDate({ force: false });
+  } else {
+    if (descLabel) descLabel.textContent = 'Description (Optional)';
+    if (descInput) {
+      descInput.placeholder = type === 'income'
+        ? 'e.g., Metaversity (CICS Got Talent: The Ultimate)'
+        : 'Add a short note...';
+    }
+    document.getElementById('tx-sy-dropdown')?.classList.remove('active');
+    document.getElementById('tx-sem-dropdown')?.classList.remove('active');
+  }
+}
+
+function initMembershipPeriodControls() {
+  const bindCombobox = ({ dropdownId, inputId, toggleId, optionsId, manualKey }) => {
+    const dropdown = document.getElementById(dropdownId);
+    const input = document.getElementById(inputId);
+    const toggle = document.getElementById(toggleId);
+    const options = document.getElementById(optionsId);
+    if (!dropdown || !input || !options) return;
+
+    const openMenu = () => {
+      document.querySelectorAll('.custom-dropdown').forEach((d) => {
+        if (d !== dropdown) d.classList.remove('active');
+      });
+      syncMembershipPeriodSelections();
+      dropdown.classList.add('active');
+    };
+
+    const menu = dropdown.querySelector('.dropdown-menu');
+    if (menu) {
+      menu.addEventListener('click', (e) => e.stopPropagation());
+    }
+
+    input.addEventListener('focus', openMenu);
+    input.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openMenu();
+    });
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' || e.key === 'Tab') {
+        dropdown.classList.remove('active');
+      }
+    });
+    if (toggle) {
+      toggle.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const isOpen = dropdown.classList.contains('active');
+        document.querySelectorAll('.custom-dropdown').forEach((d) => {
+          if (d !== dropdown) d.classList.remove('active');
+        });
+        if (!isOpen) {
+          syncMembershipPeriodSelections();
+          dropdown.classList.add('active');
+          input.focus();
+        } else {
+          dropdown.classList.remove('active');
+        }
+      });
+    }
+
+    input.addEventListener('input', () => {
+      membershipPeriodManual[manualKey] = true;
+      syncMembershipPeriodSelections();
+      updateMembershipPreview();
+    });
+
+    options.addEventListener('click', (e) => {
+      const item = e.target.closest('.dropdown-item');
+      if (!item) return;
+      e.stopPropagation();
+      input.value = item.dataset.value ?? '';
+      membershipPeriodManual[manualKey] = true;
+      syncMembershipPeriodSelections();
+      updateMembershipPreview();
+      dropdown.classList.remove('active');
+    });
+  };
+
+  bindCombobox({
+    dropdownId: 'tx-sy-dropdown',
+    inputId: 'tx-membership-sy',
+    toggleId: 'tx-sy-toggle',
+    optionsId: 'tx-sy-options',
+    manualKey: 'sy',
+  });
+  bindCombobox({
+    dropdownId: 'tx-sem-dropdown',
+    inputId: 'tx-membership-sem',
+    toggleId: 'tx-sem-toggle',
+    optionsId: 'tx-sem-options',
+    manualKey: 'sem',
+  });
+
+  const descInput = document.getElementById('tx-description');
+  if (descInput) {
+    descInput.addEventListener('input', () => {
+      if (isMembershipFeeSelected()) updateMembershipPreview();
+    });
+  }
+}
 
 // =============================================
 // TRANSACTION FORM (Add / Edit)
@@ -83,6 +335,10 @@ function initTransactionForm() {
 
   // Receipt upload
   initReceiptUpload();
+
+  // Membership Fee School Year & Semester comboboxes + live preview
+  initMembershipPeriodControls();
+  syncMembershipFieldsVisibility();
 }
 
 function bindCustomSelectWithOther({ dropdownId, hiddenId, displayId, customWrapId, customInputId, customLabel }) {
@@ -107,12 +363,14 @@ function bindCustomSelectWithOther({ dropdownId, hiddenId, displayId, customWrap
         if (hiddenInput) hiddenInput.value = val;
         if (displayEl) displayEl.textContent = item.textContent.trim();
       }
+      if (hiddenId === 'tx-source') syncMembershipFieldsVisibility();
     });
   });
 
   if (customInput) {
     customInput.addEventListener('input', (e) => {
       if (hiddenInput) hiddenInput.value = e.target.value.trim();
+      if (hiddenId === 'tx-source') syncMembershipFieldsVisibility();
     });
   }
 }
@@ -156,6 +414,7 @@ function setCustomSelectWithOtherValue({ dropdownId, hiddenId, displayId, custom
     if (customWrap) customWrap.classList.remove('hidden');
     if (customInput) customInput.value = value;
   }
+  if (hiddenId === 'tx-source') syncMembershipFieldsVisibility();
 }
 
 function toggleTypeFields(type) {
@@ -199,6 +458,7 @@ function toggleTypeFields(type) {
   }
 
   if (typeof lucide !== 'undefined') lucide.createIcons();
+  syncMembershipFieldsVisibility();
 }
 
 async function handleTransactionSubmit(e) {
@@ -225,13 +485,13 @@ async function handleTransactionSubmit(e) {
   }
 
   const descEl = document.getElementById('tx-description');
-  const cleanDescription = descEl ? (descEl.value.trim() || null) : null;
+  const rawDescription = descEl ? descEl.value.trim() : '';
 
   const payload = {
     type,
     amount: amountVal,
     date: dateVal,
-    description: cleanDescription
+    description: rawDescription || null
   };
 
   if (type === 'income') {
@@ -245,6 +505,11 @@ async function handleTransactionSubmit(e) {
       return;
     }
     payload.source = srcVal;
+    if (srcVal.toLowerCase() === 'membership fee') {
+      const syVal = document.getElementById('tx-membership-sy')?.value || '';
+      const semVal = document.getElementById('tx-membership-sem')?.value || '';
+      payload.description = composeMembershipDescription(rawDescription, syVal, semVal);
+    }
   } else {
     const catHidden = document.getElementById('tx-category');
     const customCatInput = document.getElementById('tx-category-custom');
@@ -310,13 +575,15 @@ async function handleTransactionSubmit(e) {
 }
 
 function resetTransactionEntryFields() {
+  const keepMembershipBlock = isMembershipFeeSelected();
   const amountInput = document.getElementById('tx-amount');
   if (amountInput) amountInput.value = '';
 
   const descriptionInput = document.getElementById('tx-description');
-  if (descriptionInput) descriptionInput.value = '';
+  if (descriptionInput && !keepMembershipBlock) descriptionInput.value = '';
 
   resetReceiptAttachment();
+  if (keepMembershipBlock) updateMembershipPreview();
 }
 
 async function uploadReceiptForExpense(transactionId, file) {
@@ -338,6 +605,7 @@ async function uploadReceiptForExpense(transactionId, file) {
 
 function resetTransactionForm() {
   currentEditId = null;
+  membershipPeriodManual = { sy: false, sem: false };
   const form = document.getElementById('transaction-form');
   if (form) form.reset();
 
@@ -446,7 +714,22 @@ function editTransaction(id) {
     }
 
     const descInput = document.getElementById('tx-description');
-    if (descInput) descInput.value = tx.description || '';
+    if (tx.type === 'income' && String(tx.source || '').trim().toLowerCase() === 'membership fee') {
+      const parsedPeriod = splitMembershipDescription(tx.description || '');
+      if (descInput) descInput.value = parsedPeriod.base;
+      const detected = deriveAcademicPeriodFromDate(dateStr);
+      const hasExplicitPeriod = Boolean(parsedPeriod.schoolYear || parsedPeriod.semester);
+      const syInput = document.getElementById('tx-membership-sy');
+      const semInput = document.getElementById('tx-membership-sem');
+      if (syInput) syInput.value = hasExplicitPeriod ? parsedPeriod.schoolYear : detected.schoolYear;
+      if (semInput) semInput.value = hasExplicitPeriod ? parsedPeriod.semester : detected.semester;
+      membershipPeriodManual = { sy: hasExplicitPeriod, sem: hasExplicitPeriod };
+      syncMembershipFieldsVisibility();
+      syncMembershipPeriodSelections();
+      updateMembershipPreview();
+    } else if (descInput) {
+      descInput.value = tx.description || '';
+    }
 
     // Show edit banner
     const banner = document.getElementById('edit-mode-banner');
@@ -1058,6 +1341,7 @@ function renderPagination(pagination, sort, order) {
     onPageExpr: `loadRecords(__PAGE__, '${sort}', '${order}')`
   });
   if (typeof lucide !== 'undefined') lucide.createIcons();
+  syncMembershipFieldsVisibility();
 }
 
 // ============================================================================
@@ -1444,6 +1728,7 @@ function setTxDate(dateStr) {
     display.textContent = 'Select Date';
     display.style.color = 'var(--text-secondary)';
   }
+  syncAcademicPeriodFromDate({ force: false });
 }
 
 function initSingleDatePicker() {

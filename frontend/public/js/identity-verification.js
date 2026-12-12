@@ -652,10 +652,11 @@
         }
         try {
           selectedOriginalIdFile = file;
-          const cropSource = file.size > MAX_ID_FILE_BYTES ? await prepareIdUploadBlob(file) : file;
+          const cropSource = await prepareIdUploadBlob(file);
           if (cropSource.size > MAX_ID_FILE_BYTES) {
             throw new Error('This photo is still larger than 5 MB after resizing. Please use a smaller image.');
           }
+          selectedOriginalIdFile = cropSource;
           const cropped = await cropUploadedId(cropSource);
           if (!cropped) { selectedOriginalIdFile = null; return; }
           if (selectedIdPreviewUrl) URL.revokeObjectURL(selectedIdPreviewUrl);
@@ -1052,7 +1053,7 @@
         modal.querySelector('[data-crop-reset]').onclick=()=>{cropPoints=[{x:0,y:0},{x:image.naturalWidth,y:0},{x:image.naturalWidth,y:image.naturalHeight},{x:0,y:image.naturalHeight}];cropOffset={x:0,y:0};draw();};
         modal.querySelector('[data-crop-confirm]').onclick=()=>{
           const p=cropPoints, width=Math.round((Math.hypot(p[1].x-p[0].x,p[1].y-p[0].y)+Math.hypot(p[2].x-p[3].x,p[2].y-p[3].y))/2), height=Math.round((Math.hypot(p[3].x-p[0].x,p[3].y-p[0].y)+Math.hypot(p[2].x-p[1].x,p[2].y-p[1].y))/2);
-          const outScale = Math.min(1, 2200 / Math.max(1, width, height));
+          const outScale = Math.min(1, 1550 / Math.max(1, width, height));
           const out = document.createElement('canvas');
           out.width = Math.max(1, Math.round(width * outScale));
           out.height = Math.max(1, Math.round(height * outScale));
@@ -1078,7 +1079,7 @@
         });
         const w = img.naturalWidth || 0;
         const h = img.naturalHeight || 0;
-        const maxDim = 2000;
+        const maxDim = 1550;
         if (!w || !h) return file;
         const scale = Math.min(1, maxDim / w, maxDim / h);
         if (scale === 1 && file.size <= MAX_ID_FILE_BYTES) return file;
@@ -1089,7 +1090,7 @@
         ctx.imageSmoothingEnabled = true;
         ctx.imageSmoothingQuality = 'high';
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.93));
+        const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.90));
         return blob && blob.size > 0 && blob.size < file.size ? blob : file;
       } finally {
         URL.revokeObjectURL(objectUrl);
@@ -1115,7 +1116,7 @@
         formData.append('idType', selectedIdType);
         formData.append('consent', 'true');
         formData.append('idImage', uploadBlob, file.name || 'id.jpg');
-        const response = await apiUpload('/identity-verification/id/upload', formData);
+        const response = await apiUpload('/identity-verification/id/upload', formData, { timeoutMs: 90000 });
         if (!response || !response.success) {
           throw new Error(response?.message || 'Failed to scan ID.');
         }
@@ -1134,7 +1135,7 @@
       }
       const cropSummary = res?.data;
       const cropNeedsRetry = !usedOriginalImage && selectedOriginalIdFile && selectedOriginalIdFile !== selectedIdFile &&
-        (!cropSummary?.maskedIdNumber || !cropSummary?.dateOfBirth || !cropSummary?.address || cropSummary?.nameMatchResult === 'mismatch');
+        (!cropSummary?.maskedIdNumber || !cropSummary?.dateOfBirth || !cropSummary?.address);
       if (cropNeedsRetry) {
         try {
           const originalResponse = await sendImage(selectedOriginalIdFile);
@@ -1735,7 +1736,7 @@
         formData.append('faceImages', frame, `${phase}.jpg`);
       }
 
-      const res = await apiUpload('/identity-verification/face/verify', formData);
+      const res = await apiUpload('/identity-verification/face/verify', formData, { timeoutMs: 90000 });
       if (!res || !res.success) {
         throw new Error(res?.message || 'Face comparison failed.');
       }

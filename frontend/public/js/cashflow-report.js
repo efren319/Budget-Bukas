@@ -683,7 +683,8 @@
       }
       if (q) {
         const hay = `${tx.date} ${tx.type} ${tx.categoryOrSource} ${tx.description} ${tx.eventName}`.toLowerCase();
-        if (!hay.includes(q)) return false;
+        const tokens = q.split(/\s+/).filter(Boolean);
+        if (!tokens.every((tok) => hay.includes(tok))) return false;
       }
       return true;
     });

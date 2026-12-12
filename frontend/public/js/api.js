@@ -34,6 +34,15 @@ async function apiRequest(endpoint, options = {}) {
     delete config.headers['Content-Type'];
   }
 
+  const timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : 0;
+  let timeoutId = null;
+  let controller = null;
+  if (timeoutMs > 0 && !options.signal && typeof AbortController !== 'undefined') {
+    controller = new AbortController();
+    config.signal = controller.signal;
+    timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+  }
+
   try {
     const response = await fetch(`${API_BASE}${endpoint}`, config);
 
@@ -53,8 +62,15 @@ async function apiRequest(endpoint, options = {}) {
 
     return data;
   } catch (error) {
+    if (error && error.name === 'AbortError') {
+      const timeoutErr = new Error('Request timed out. Please check your connection and try again.');
+      console.error(`API Error [${endpoint}]:`, timeoutErr);
+      throw timeoutErr;
+    }
     console.error(`API Error [${endpoint}]:`, error);
     throw error;
+  } finally {
+    if (timeoutId) clearTimeout(timeoutId);
   }
 }
 
@@ -105,10 +121,11 @@ function apiDelete(endpoint) {
 /**
  * POST with FormData (file uploads)
  */
-function apiUpload(endpoint, formData) {
+function apiUpload(endpoint, formData, options = {}) {
   return apiRequest(endpoint, {
     method: 'POST',
-    body: formData
+    body: formData,
+    ...options
   });
 }
 

@@ -81,19 +81,24 @@ function buildTransactionFilters({ type, category, source, startDate, endDate, s
 
   const trimmedSearch = typeof search === 'string' ? search.trim() : '';
   if (trimmedSearch) {
-    const escaped = trimmedSearch.replace(/[!%_]/g, '!$&');
-    const searchVal = `%${escaped}%`;
     const normalizedAmount = trimmedSearch.replace(/^₱\s*/i, '').replace(/,/g, '').trim();
     const isNumeric = /^(?:\d+(?:\.\d+)?|\.\d+)$/.test(normalizedAmount);
     const parsedAmount = isNumeric ? Number(normalizedAmount) : NaN;
     const hasExactAmount = isNumeric && Number.isFinite(parsedAmount) && parsedAmount >= 0 && parsedAmount <= 999999999.99;
 
     if (hasExactAmount) {
+      const escaped = trimmedSearch.replace(/[!%_]/g, '!$&');
+      const searchVal = `%${escaped}%`;
       clauses.push("(i.source ILIKE ? ESCAPE '!' OR i.description ILIKE ? ESCAPE '!' OR e.description ILIKE ? ESCAPE '!' OR e.category ILIKE ? ESCAPE '!' OR t.amount = ?)");
       params.push(searchVal, searchVal, searchVal, searchVal, parsedAmount);
     } else {
-      clauses.push("(i.source ILIKE ? ESCAPE '!' OR i.description ILIKE ? ESCAPE '!' OR e.description ILIKE ? ESCAPE '!' OR e.category ILIKE ? ESCAPE '!')");
-      params.push(searchVal, searchVal, searchVal, searchVal);
+      const tokens = trimmedSearch.split(/\s+/).filter(Boolean).slice(0, 6);
+      for (const token of tokens) {
+        const escaped = token.replace(/[!%_]/g, '!$&');
+        const searchVal = `%${escaped}%`;
+        clauses.push("(i.source ILIKE ? ESCAPE '!' OR i.description ILIKE ? ESCAPE '!' OR e.description ILIKE ? ESCAPE '!' OR e.category ILIKE ? ESCAPE '!')");
+        params.push(searchVal, searchVal, searchVal, searchVal);
+      }
     }
   }
 

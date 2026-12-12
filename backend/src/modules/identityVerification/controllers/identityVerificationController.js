@@ -126,9 +126,6 @@ async function getBadges(req, res) {
 async function getMyStatus(req, res) {
   try {
     const summary = await service.getVerificationDetailsForUser(req.user.id);
-    if (summary && summary.status !== 'verified') {
-      service.warmOcrEngine();
-    }
     res.json({ success: true, data: summary });
   } catch (err) {
     console.error('[IdentityVerification] getMyStatus error:', err);
