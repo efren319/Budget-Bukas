@@ -1413,9 +1413,17 @@
       const pass3 = await runPass(stretchCanvas, '3', true);
       if (pass3.text) {
         combinedText += `\n${pass3.text}`;
-        altTextOut = altTextOut ? `${altTextOut}\n${pass3.text}` : pass3.text;
-        altTsvOut = altTsvOut && pass3.tsv ? `${altTsvOut}\n${pass3.tsv.split(/\r?\n/).slice(1).join('\n')}` : (altTsvOut || pass3.tsv);
-        altConfOut = Math.max(altConfOut, pass3.confidence);
+        // Never concatenate two raw TSV dumps together (overlapping block/line IDs interleave unrelated words)
+        const pass3Score = (hasExplicitFullDate(pass3.text) ? 2 : 0) + (hasNameCue(pass3.text) ? 2 : 0) + (pass3.confidence / 100);
+        const pass2Score = (hasExplicitFullDate(pass2.text) ? 2 : 0) + (hasNameCue(pass2.text) ? 2 : 0) + (pass2.confidence / 100);
+        if (!altTextOut || pass3Score > pass2Score) {
+          if (altTextOut) extraTexts.push(altTextOut);
+          altTextOut = pass3.text;
+          altTsvOut = pass3.tsv;
+          altConfOut = pass3.confidence;
+        } else {
+          extraTexts.push(pass3.text);
+        }
       }
     }
 

@@ -11,7 +11,7 @@ const PCN_CROP = { left: 0.01, top: 0.11, width: 0.66, height: 0.29 };
 const PORTRAIT_PCN_CROP = { left: 0.04, top: 0.34, width: 0.92, height: 0.36 };
 const ADDRESS_CROP = { left: 0.02, top: 0.68, width: 0.95, height: 0.28 };
 
-const NOISE_LINE_RE = /^(REPUBLIKA NG PILIPINAS|PHILIPPINE IDENTIFICATION|PHILIPPINE NATIONAL ID|PAMBANSANG PAGKAKAKILANLAN|REPUBLIC OF THE PHILIPPINES|PCN|PSN|APELY[I1L]DO|LAST\s*NA[MN]E|SURNA[MN]E|(?:MGA\s*)?PA[NG]{1,2}ALAN\w*|G[I1L]VEN\s*NA[MN]ES?|NAMES?|G[I1L]TNANG(?:\s*APELY[I1L]DO)?|M[I1L]DD[LI1]E\s*NA[MN]E|PETSA\s+NG\s+KAPANGANAKAN|DATE\s+OF\s+BIRTH|OF\s+BIRTH|BIRTH\s*DATE|TIRAHAN|ADDRESS|SEX|KASARIAN|BLOOD\s*TYPE|MARITAL\s*STATUS|DIGITAL(?:\s*ID)?(?:\s*NUMBER)?)\b/i;
+const NOISE_LINE_RE = /^(REPUBLIKA NG PILIPINAS|PHILIPPINE\s+[ILF1]?DENTIFICATION|PHILIPPINE NATIONAL ID|PAMBANSANG PAGKAKAKILANLAN|REPUBLIC OF THE PHILIPPINES|PCN|PSN|APELY[I1L]DO|LAST\s*NA[MN]E|SURNA[MN]E|(?:MGA\s*)?PA[NG]{1,2}ALAN\w*|G[I1L]VEN\s*NA[MN]ES?|NAMES?|G[I1L]TNANG(?:\s*APELY[I1L]DO)?|M[I1L]DD[LI1]E\s*NA[MN]E|PETSA\s+NG\s+KAPANGANAKAN|DATE\s+OF\s+BIRTH|OF\s+BIRTH|BIRTH\s*DATE|TIRAHAN|ADDRESS|SEX|KASARIAN|BLOOD\s*TYPE|MARITAL\s*STATUS|DIGITAL(?:\s*ID)?(?:\s*NUMBER)?)\b/i;
 
 const ANY_FIELD_LABEL_RE = /(?:APELY[I1L]DO|LAST\s*NA[MN]E|SURNA[MN]E|(?:MGA\s*)?PA[NG]{1,2}ALAN|G[I1L]VEN\s*NA[MN]ES?|F[I1L]RST\s*NA[MN]E|G[I1L]TNANG|M[I1L]DD[LI1]E\s*NA[MN]E|PETSA\s+NG\s+KAPANGANAKAN|DATE\s+OF\s+BIRTH|TIRAHAN|ADDRESS|DIGITAL\s*ID\s*NUMBER)/i;
 
@@ -333,7 +333,7 @@ function extractPhilSysPcn(text) {
 function isPlausibleNameCandidate(val) {
   if (!val || NOISE_LINE_RE.test(val) || ANY_FIELD_LABEL_RE.test(val)) return false;
   // Reject OCR label fragments such as "of Bir Mga Pangal" as a person's name.
-  if (/\b(?:MGA|PANGAL\w*|GIVEN|NAMES?|APELYIDO|MIDDLE|DATE|BIRTH|TIRAHAN|ADDRESS|KAPANGANAKAN|OF|THE)\b/i.test(val)) return false;
+  if (/\b(?:MGA|PANGAL\w*|GIVEN|NAMES?|APELYIDO|MIDDLE|DATE|BIRTH|TIRAHAN|ADDRESS|KAPANGANAKAN|OF|THE|PHILIPPINE|REPUBLIKA|PILIPINAS|PAMBANSANG|PAGKAKAKILANLAN|IDENTIFICATION|[ILF1]DENTIFICATION|CARD)\b/i.test(val)) return false;
   if (parseFlexibleDate(val)) return false;
   // Reject 16-digit PCN lines or alphanumeric Digital ID codes (e.g. UOI845 / UOIB4S)
   if (/^\d{4}[- ]\d{4}/.test(val) || /^(?:UOI|UO1)\w{2,}$/i.test(val.trim())) return false;
@@ -500,7 +500,7 @@ function parseLinesPass(text, lines) {
     const firstPart = cleanAddressLine(addrField.value);
     const parts = firstPart ? [firstPart] : [];
     if (addrField.index >= 0) {
-      for (let index = addrField.index + 1; index < Math.min(lines.length, addrField.index + 2); index += 1) {
+      for (let index = addrField.index + 1; index < Math.min(lines.length, addrField.index + 3); index += 1) {
         const nextLine = cleanAddressLine(lines[index]);
         if (!nextLine || NOISE_LINE_RE.test(nextLine) || ANY_FIELD_LABEL_RE.test(nextLine) || parseFlexibleDate(nextLine)) break;
         if (/\b(?:GIVEN|MGA|PANGALAN|APELYIDO|MIDDLE|DATE\s+OF\s+BIRTH)\b/i.test(nextLine)) break;
