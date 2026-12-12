@@ -853,15 +853,16 @@ body.iv-camera-active #app-wrapper * {
   border: 2.5px solid rgba(211, 172, 119, 0.86);
   box-shadow: 0 0 0 9999px rgba(6, 4, 2, 0.56);
   pointer-events: none;
-  transition: border-color 0.2s ease, box-shadow 0.25s ease, transform 0.25s ease;
+  transform: translate(var(--oval-tx, 0px), var(--oval-ty, 0px)) scale(var(--oval-scale, 1));
+  transition: border-color 0.2s ease, box-shadow 0.25s ease, transform 0.14s ease-out;
 }
 
 .iv-face-oval.hint-closer {
-  transform: scale(1.05);
+  --oval-scale: 1.05;
 }
 
 .iv-face-oval.hint-farther {
-  transform: scale(0.88);
+  --oval-scale: 0.88;
 }
 
 .iv-face-oval.ready {

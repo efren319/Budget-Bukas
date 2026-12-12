@@ -122,7 +122,7 @@ function compareWithSFaceWorker(imagePairBuffer) {
 
 async function extractFaceApiDescriptor(imageBuffer, { isLive = false } = {}) {
   await ensureRecognitionModelsLoaded();
-  const maxDim = isLive ? 640 : 1200;
+  const maxDim = isLive ? 480 : 800;
   const { data, info } = await sharp(imageBuffer)
     .rotate()
     .resize({ width: maxDim, height: maxDim, fit: 'inside', withoutEnlargement: true })

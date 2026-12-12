@@ -578,8 +578,9 @@ async function validateFacePoseCaptures(candidateBuffers) {
   const captureNames = ['straight-ahead', 'closer', 'farther', 'first turn', 'second turn'];
   const observations = [];
   for (let index = 0; index < candidateBuffers.length; index += 1) {
-    // The camera guide evaluates a 224px frame, so validate the same capture size here.
-    const observation = await inspectLiveFrame(candidateBuffers[index], { resizeWidth: 224 });
+    // Distance views only check face size & lighting, so skip 68-landmark detection on closer/farther
+    const skipLandmarks = index === 1 || index === 2;
+    const observation = await inspectLiveFrame(candidateBuffers[index], { resizeWidth: 224, skipLandmarks });
     const captureName = captureNames[index];
     let message = '';
 
@@ -605,12 +606,12 @@ async function validateFacePoseCaptures(candidateBuffers) {
     err.status = 422;
     throw err;
   }
-  if (closer.faceRatio < center.faceRatio + 0.05) {
+  if (closer.faceRatio < center.faceRatio + 0.04) {
     const err = new Error('The closer view did not show enough movement. Move toward the camera and hold your position.');
     err.status = 422;
     throw err;
   }
-  if (farther.faceRatio > closer.faceRatio - 0.06) {
+  if (farther.faceRatio > closer.faceRatio - 0.05) {
     const err = new Error('The farther view did not show enough movement. Move away from the camera and hold your position.');
     err.status = 422;
     throw err;

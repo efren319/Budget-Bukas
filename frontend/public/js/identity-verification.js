@@ -13,8 +13,8 @@
   };
   const MAX_ID_FILE_BYTES = 5 * 1024 * 1024;
   const MAX_SOURCE_ID_FILE_BYTES = 12 * 1024 * 1024;
-  const CENTER_STABLE_FRAMES = 6;
-  const DISTANCE_STABLE_FRAMES = 8;
+  const CENTER_STABLE_FRAMES = 4;
+  const DISTANCE_STABLE_FRAMES = 4;
 
   let config = { enabled: false, supportedIds: [], disclaimer: '', privacyNotice: '' };
   let ownStatus = null;
@@ -1879,6 +1879,7 @@
       meanLum: Math.round(meanLum),
       faceRatio: box.height / canvas.height,
       faceCenterX: (box.x + box.width / 2) / canvas.width,
+      faceCenterY: (box.y + box.height / 2) / canvas.height,
       yawRatio: (noseX - eyeMin) / Math.max(1, eyeMax - eyeMin),
     };
   }
@@ -1890,7 +1891,7 @@
 
     const vw = video.videoWidth || 640;
     const vh = video.videoHeight || 480;
-    const maxW = 448;
+    const maxW = 400;
     const scale = vw > maxW ? maxW / vw : 1;
     const cw = Math.round(vw * scale);
     const ch = Math.round(vh * scale);
@@ -1899,7 +1900,7 @@
     const ctx = canvas.getContext('2d');
     ctx.drawImage(video, 0, 0, cw, ch);
 
-    const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.85));
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.84));
     if (blob) {
       poseFrames[phaseKey] = blob;
       if (phaseKey === 'center') centerPoseFrame = blob;
@@ -1984,8 +1985,30 @@
 
     let blackFrameCount = 0;
     let angleTransitionUntil = 0;
-    const guidanceIntervalMs = 65;
+    const guidanceIntervalMs = 50;
     let lastInspectStartedAt = 0;
+    let ovalTx = 0;
+    let ovalTy = 0;
+    const updateOvalTracking = (faceCenterX = null, faceCenterY = null) => {
+      const oval = document.getElementById('iv-face-oval');
+      const frame = oval?.parentElement;
+      if (!oval || !frame) return;
+      if (faceCenterX === null || faceCenterY === null) {
+        ovalTx *= 0.6;
+        ovalTy *= 0.6;
+      } else {
+        // Video preview is horizontally mirrored (scaleX(-1)), so mirror X for visual tracking without changing oval size
+        const mirroredX = 1 - faceCenterX;
+        const maxShiftX = frame.clientWidth * 0.22;
+        const maxShiftY = frame.clientHeight * 0.18;
+        const targetX = Math.max(-maxShiftX, Math.min(maxShiftX, (mirroredX - 0.5) * frame.clientWidth));
+        const targetY = Math.max(-maxShiftY, Math.min(maxShiftY, (faceCenterY - 0.5) * frame.clientHeight));
+        ovalTx = ovalTx * 0.5 + targetX * 0.5;
+        ovalTy = ovalTy * 0.5 + targetY * 0.5;
+      }
+      oval.style.setProperty('--oval-tx', `${Math.round(ovalTx)}px`);
+      oval.style.setProperty('--oval-ty', `${Math.round(ovalTy)}px`);
+    };
     const probeCanvas = document.createElement('canvas');
     const probeCtx = probeCanvas.getContext('2d', { willReadFrequently: true });
 
@@ -1996,10 +2019,10 @@
     };
 
     const advancePose = async (nextPhase, mainText, subText) => {
-      angleTransitionUntil = performance.now() + 160;
+      angleTransitionUntil = performance.now() + 90;
       updateCameraGuidanceText('Great — angle verified', subText, true, true);
       updatePosePills();
-      await new Promise((r) => setTimeout(r, 160));
+      await new Promise((r) => setTimeout(r, 90));
       if (mySessionId !== cameraSessionId || wizardStep !== 3) return;
       posePhase = nextPhase;
       poseConfirmStreak = 0;
@@ -2069,16 +2092,20 @@
 
         if (obs.faceCount === 0) {
           poseConfirmStreak = 0;
+          updateOvalTracking(null, null);
           updateCameraGuidanceText('Position face in oval', 'Keep your entire face visible inside the frame.', false);
           scheduleNextInspect();
           return;
         }
         if (obs.faceCount > 1) {
           poseConfirmStreak = 0;
+          updateOvalTracking(null, null);
           updateCameraGuidanceText('One person only', 'Make sure only your face is visible in the frame.', false);
           scheduleNextInspect();
           return;
         }
+
+        updateOvalTracking(obs.faceCenterX, obs.faceCenterY);
 
         const heightRatio = obs.faceRatio;
         const yawRatio = obs.yawRatio;
@@ -2131,7 +2158,7 @@
             updateCameraGuidanceText('Look straight at the camera', 'Keep your eyes and nose facing forward.', false);
           }
         } else if (posePhase === 'closer') {
-          const closerTarget = baselineHeightRatio + 0.12;
+          const closerTarget = baselineHeightRatio + 0.095;
           if (heightRatio >= closerTarget) {
             poseConfirmStreak += 1;
             updateCameraGuidanceText('Hold closer position...', 'Keep this closer distance steady until it confirms.', true);
@@ -2149,7 +2176,7 @@
         } else if (posePhase === 'farther') {
           const fartherTarget = Math.max(
             0.18,
-            Math.min(baselineHeightRatio + 0.06, closePeakHeightRatio - 0.10)
+            Math.min(baselineHeightRatio + 0.06, closePeakHeightRatio - 0.09)
           );
           if (heightRatio <= fartherTarget) {
             poseConfirmStreak += 1;
