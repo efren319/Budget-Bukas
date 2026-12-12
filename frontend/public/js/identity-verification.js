@@ -39,6 +39,9 @@
   let cameraStream = null;
   let cameraSessionId = 0;
   let browserFaceGuidancePromise = null;
+  let browserOcrScriptPromise = null;
+  let browserOcrWorkerPromise = null;
+  let browserOcrIdleTimer = null;
   let guidanceTimer = null;
   let posePhase = 'center'; // 'center' -> 'closer' -> 'farther' -> 'left' -> 'right' -> 'verifying'
   let poseConfirmStreak = 0;
@@ -431,7 +434,8 @@
 
     document.getElementById('iv-wizard-modal')?.classList.add('active');
     renderWizardStep();
-    // Preload and compile browser face guidance shaders during Steps 1-2 for instant Step 3 camera startup
+    // Preload browser OCR and face guidance assets during Step 1 for fast scanning and camera startup
+    loadBrowserOcrScript().catch(() => {});
     loadBrowserFaceGuidance().catch(() => {});
   }
 
@@ -812,7 +816,7 @@
           ${renderStepperHtml(2, true)}
           <div style="text-align:center; padding: 34px 12px;">
             <i data-lucide="loader-2" class="spin" style="width:30px; height:30px; color:var(--gold); margin-bottom:10px;"></i>
-            <p style="margin:0; font-size:0.9rem; color:var(--text-primary);">Scanning uploaded ID...</p>
+            <p id="iv-scan-status-text" style="margin:0; font-size:0.9rem; color:var(--text-primary);">Scanning uploaded ID...</p>
           </div>
         `;
       } else {
@@ -1100,6 +1104,386 @@
     }
   }
 
+  function setScanStatusMessage(text) {
+    const el = document.getElementById('iv-scan-status-text');
+    if (el) el.textContent = text;
+  }
+
+  function scheduleBrowserOcrIdleTermination() {
+    if (browserOcrIdleTimer) clearTimeout(browserOcrIdleTimer);
+    browserOcrIdleTimer = setTimeout(async () => {
+      browserOcrIdleTimer = null;
+      const pending = browserOcrWorkerPromise;
+      browserOcrWorkerPromise = null;
+      if (pending) {
+        try {
+          const worker = await pending;
+          await worker.terminate();
+        } catch {}
+      }
+    }, 45_000);
+  }
+
+  function loadBrowserOcrScript() {
+    if (!browserOcrScriptPromise) {
+      browserOcrScriptPromise = (async () => {
+        if (window.Tesseract && typeof window.Tesseract.createWorker === 'function') {
+          return window.Tesseract;
+        }
+        const apiBase = (window.API_BASE || window.API_URL || '/api').replace(/\/+$/, '');
+        const vendorTesseractUrl = `${apiBase}/identity-verification/vendor/tesseract/tesseract.min.js`;
+        await new Promise((resolve, reject) => {
+          const script = document.createElement('script');
+          script.src = vendorTesseractUrl;
+          script.async = true;
+          script.onload = resolve;
+          script.onerror = () => reject(new Error('Could not load browser ID OCR script.'));
+          document.head.appendChild(script);
+        });
+        if (!window.Tesseract || typeof window.Tesseract.createWorker !== 'function') {
+          throw new Error('Browser ID OCR engine did not initialize.');
+        }
+        return window.Tesseract;
+      })().catch((err) => {
+        browserOcrScriptPromise = null;
+        throw err;
+      });
+    }
+    return browserOcrScriptPromise;
+  }
+
+  async function getBrowserOcrWorker() {
+    if (!browserOcrWorkerPromise) {
+      browserOcrWorkerPromise = (async () => {
+        const TesseractLib = await loadBrowserOcrScript();
+        const apiBase = (window.API_BASE || window.API_URL || '/api').replace(/\/+$/, '');
+        const tesseractBase = `${apiBase}/identity-verification/vendor/tesseract`;
+        return TesseractLib.createWorker('eng', 1, {
+          workerPath: `${tesseractBase}/worker.min.js`,
+          corePath: tesseractBase,
+          langPath: tesseractBase,
+          gzip: false,
+        });
+      })().catch((err) => {
+        browserOcrWorkerPromise = null;
+        throw err;
+      });
+    }
+    scheduleBrowserOcrIdleTermination();
+    return browserOcrWorkerPromise;
+  }
+
+  async function loadImageElementFromBlob(blob) {
+    const objectUrl = URL.createObjectURL(blob);
+    try {
+      const img = await new Promise((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error('Could not decode uploaded ID image.'));
+        el.src = objectUrl;
+      });
+      return img;
+    } finally {
+      URL.revokeObjectURL(objectUrl);
+    }
+  }
+
+  function applyHistogramStretchAndSharpen(gray, width, height, { contrastStretch = false } = {}) {
+    const total = width * height;
+    const hist = new Uint32Array(256);
+    for (let i = 0; i < total; i += 1) hist[gray[i]] += 1;
+
+    const lowTarget = Math.floor(total * 0.01);
+    const highTarget = Math.ceil(total * 0.99);
+    let cum = 0;
+    let lo = 0;
+    let hi = 255;
+    for (let v = 0; v < 256; v += 1) {
+      cum += hist[v];
+      if (cum >= lowTarget) { lo = v; break; }
+    }
+    cum = 0;
+    for (let v = 0; v < 256; v += 1) {
+      cum += hist[v];
+      if (cum >= highTarget) { hi = v; break; }
+    }
+    const span = Math.max(12, hi - lo);
+    for (let i = 0; i < total; i += 1) {
+      let norm = ((gray[i] - lo) * 255) / span;
+      if (contrastStretch) {
+        norm = norm * 1.45 - 55;
+      }
+      gray[i] = Math.max(0, Math.min(255, Math.round(norm)));
+    }
+
+    // Mild unsharp pass to keep crisp character strokes for Tesseract
+    const sharpened = new Uint8ClampedArray(total);
+    sharpened.set(gray);
+    const k = contrastStretch ? 0.45 : 0.28;
+    for (let y = 1; y < height - 1; y += 1) {
+      const row = y * width;
+      for (let x = 1; x < width - 1; x += 1) {
+        const idx = row + x;
+        const avg = (gray[idx - 1] + gray[idx + 1] + gray[idx - width] + gray[idx + width]) * 0.25;
+        sharpened[idx] = Math.max(0, Math.min(255, Math.round(gray[idx] + k * (gray[idx] - avg))));
+      }
+    }
+    return sharpened;
+  }
+
+  function buildOcrCanvasFromImage(img, { cropArea = null, channel = null, contrastStretch = false, maxDim = 1350 } = {}) {
+    const natW = img.naturalWidth || 1;
+    const natH = img.naturalHeight || 1;
+    const sx = cropArea ? Math.max(0, Math.round(natW * cropArea.left)) : 0;
+    const sy = cropArea ? Math.max(0, Math.round(natH * cropArea.top)) : 0;
+    const sw = cropArea ? Math.max(1, Math.min(natW - sx, Math.round(natW * cropArea.width))) : natW;
+    const sh = cropArea ? Math.max(1, Math.min(natH - sy, Math.round(natH * cropArea.height))) : natH;
+
+    const scale = cropArea
+      ? Math.min(3.5, maxDim / Math.max(sw, sh))
+      : Math.min(2.2, maxDim / Math.max(sw, sh));
+    const dstW = Math.max(1, Math.round(sw * scale));
+    const dstH = Math.max(1, Math.round(sh * scale));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = dstW;
+    canvas.height = dstH;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(img, sx, sy, sw, sh, 0, 0, dstW, dstH);
+
+    const imgData = ctx.getImageData(0, 0, dstW, dstH);
+    const px = imgData.data;
+    const total = dstW * dstH;
+    const gray = new Uint8ClampedArray(total);
+    for (let i = 0, p = 0; i < total; i += 1, p += 4) {
+      if (channel === 'red') gray[i] = px[p];
+      else if (channel === 'green') gray[i] = px[p + 1];
+      else if (channel === 'blue') gray[i] = px[p + 2];
+      else gray[i] = Math.round(0.299 * px[p] + 0.587 * px[p + 1] + 0.114 * px[p + 2]);
+    }
+
+    const processed = applyHistogramStretchAndSharpen(gray, dstW, dstH, { contrastStretch });
+    for (let i = 0, p = 0; i < total; i += 1, p += 4) {
+      const v = processed[i];
+      px[p] = v;
+      px[p + 1] = v;
+      px[p + 2] = v;
+      px[p + 3] = 255;
+    }
+    ctx.putImageData(imgData, 0, 0);
+    return canvas;
+  }
+
+  function buildDarkInkOcrCanvas(img, maxDim = 1400) {
+    const natW = img.naturalWidth || 1;
+    const natH = img.naturalHeight || 1;
+    const scale = Math.min(2.0, maxDim / Math.max(natW, natH));
+    const dstW = Math.max(1, Math.round(natW * scale));
+    const dstH = Math.max(1, Math.round(natH * scale));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = dstW;
+    canvas.height = dstH;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(img, 0, 0, dstW, dstH);
+
+    const imgData = ctx.getImageData(0, 0, dstW, dstH);
+    const px = imgData.data;
+    const total = dstW * dstH;
+    const hist = new Uint32Array(256);
+    for (let p = 0; p < px.length; p += 4) {
+      const maxCh = Math.max(px[p], px[p + 1], px[p + 2]);
+      hist[maxCh] += 1;
+    }
+    const target90 = Math.floor(total * 0.90);
+    let cum = 0;
+    let whiteRef = 255;
+    for (let v = 0; v < 256; v += 1) {
+      cum += hist[v];
+      if (cum >= target90) { whiteRef = v; break; }
+    }
+    const whiteCeiling = Math.min(205, Math.max(155, Math.round(whiteRef * 0.78)));
+    const blackFloor = Math.min(60, Math.max(28, Math.round(whiteRef * 0.18)));
+    const span = Math.max(1, whiteCeiling - blackFloor);
+
+    for (let p = 0; p < px.length; p += 4) {
+      const r = px[p], g = px[p + 1], b = px[p + 2];
+      const maxCh = Math.max(r, g, b);
+      const minCh = Math.min(r, g, b);
+      const saturation = maxCh - minCh;
+      const isVividColored = maxCh >= Math.round(whiteCeiling * 0.45) && saturation > Math.max(58, Math.round(maxCh * 0.45));
+      let out;
+      if (maxCh >= whiteCeiling || isVividColored) out = 255;
+      else if (maxCh <= blackFloor) out = 0;
+      else out = Math.round(((maxCh - blackFloor) / span) * 255);
+      px[p] = out;
+      px[p + 1] = out;
+      px[p + 2] = out;
+      px[p + 3] = 255;
+    }
+    ctx.putImageData(imgData, 0, 0);
+    return canvas;
+  }
+
+  async function extractBrowserIdOcr(fileBlob, idType) {
+    setScanStatusMessage('Starting ID text scanner...');
+    const worker = await getBrowserOcrWorker();
+    const img = await loadImageElementFromBlob(fileBlob);
+    const isPortrait = (img.naturalWidth || 0) < (img.naturalHeight || 0);
+
+    const runPass = async (canvas, psm = '3', withTsv = true) => {
+      await worker.setParameters({
+        user_defined_dpi: '300',
+        tessedit_char_whitelist: '',
+        tessedit_pageseg_mode: psm,
+      });
+      const result = await worker.recognize(canvas, {}, { text: true, tsv: withTsv });
+      return {
+        text: String(result?.data?.text || '').trim(),
+        tsv: withTsv ? String(result?.data?.tsv || '') : '',
+        confidence: Number(result?.data?.confidence || 0),
+      };
+    };
+
+    const hasExpectedIdNumber = (text) => {
+      if (idType === 'drivers_license') {
+        return /\b[A-Z]\d{2}[-\s]?\d{2}[-\s]?\d{6}\b/i.test(text);
+      }
+      return /\b\d{4}[-\s]?\d{4}[-\s]?\d{4}[-\s]?\d{4}\b/.test(text);
+    };
+    const isUnsupportedOrWrong = (text) => {
+      if (/\b(?:PASSPORT|POSTAL\s+IDENT|UNIFIED\s+MULTI|UMID|PAG[\s-]*IBIG|PHILHEALTH|VOTER['’]?S?\s+ID|PRC\s+ID|STUDENT\s+ID)\b/i.test(text)) {
+        return true;
+      }
+      if (idType === 'philsys_id' && /\b(?:LAND\s+TRANSPORTATION\s+OFFICE|DRIVER['’]?S\s+LICENSE)\b/i.test(text)) return true;
+      if (idType === 'drivers_license' && /\b(?:PAMBANSANG\s+PAGKAKAKILANLAN|PHILIPPINE\s+IDENTIFICATION)\b/i.test(text)) return true;
+      return false;
+    };
+
+    const hasExplicitFullDate = (text) =>
+      /\b(?:JAN(?:UARY)?|FEB(?:RUARY)?|MAR(?:CH)?|APR(?:IL)?|MAY|JUN(?:E)?|JUL(?:Y)?|AUG(?:UST)?|SEP(?:T|TEMBER)?|OCT(?:OBER)?|NOV(?:EMBER)?|DEC(?:EMBER)?)\.?\s+\d{1,2},?\s+(?:19|20)\d{2}\b|\b(?:19|20)\d{2}[\/\-]\d{1,2}[\/\-]\d{1,2}\b|\b\d{1,2}[\/\-]\d{1,2}[\/\-](?:19|20)\d{2}\b/i.test(text);
+    const hasNameCue = (text) =>
+      /(?:APELY[I1L]DO|LAST\s*NA[MN]E|MGA\s*PA[NG]{1,2}ALAN|GIVEN\s*NA[MN]ES?|\b[A-Z]{2,},\s*[A-Z]{2,})/i.test(text);
+
+    setScanStatusMessage('Reading ID text on your device...');
+    const pass1Canvas = buildOcrCanvasFromImage(img, { maxDim: 1450 });
+    const pass1 = await runPass(pass1Canvas, '3', true);
+    let combinedText = pass1.text;
+
+    const pass1AlphaLen = pass1.text.replace(/[^A-Za-z0-9]/g, '').length;
+    const pass1LooksRich =
+      pass1AlphaLen >= 65 &&
+      hasExpectedIdNumber(pass1.text) &&
+      hasExplicitFullDate(pass1.text) &&
+      hasNameCue(pass1.text) &&
+      /(?:TIRAHAN|ADDRESS|CITY|BRGY|BARANGAY)/i.test(pass1.text);
+
+    if (isUnsupportedOrWrong(pass1.text) || pass1LooksRich) {
+      scheduleBrowserOcrIdleTermination();
+      return {
+        primaryText: pass1.text,
+        primaryTsv: pass1.tsv,
+        confidence: pass1.confidence,
+        altText: '',
+        altTsv: '',
+        altConfidence: 0,
+        pcnText: '',
+        extraTexts: [],
+        addressText: '',
+        addressReads: [],
+      };
+    }
+
+    setScanStatusMessage('Enhancing contrast for ID details...');
+    const darkCanvas = buildDarkInkOcrCanvas(img, 1450);
+    const pass2 = await runPass(darkCanvas, '3', true);
+    if (pass2.text) combinedText += `\n${pass2.text}`;
+
+    let altTextOut = pass2.text;
+    let altTsvOut = pass2.tsv;
+    let altConfOut = pass2.confidence;
+    const extraTexts = [];
+
+    if (!hasExplicitFullDate(combinedText) || !hasNameCue(combinedText) || !hasExpectedIdNumber(combinedText)) {
+      const stretchCanvas = buildOcrCanvasFromImage(img, { contrastStretch: true, maxDim: 1450 });
+      const pass3 = await runPass(stretchCanvas, '3', true);
+      if (pass3.text) {
+        combinedText += `\n${pass3.text}`;
+        altTextOut = altTextOut ? `${altTextOut}\n${pass3.text}` : pass3.text;
+        altTsvOut = altTsvOut && pass3.tsv ? `${altTsvOut}\n${pass3.tsv.split(/\r?\n/).slice(1).join('\n')}` : (altTsvOut || pass3.tsv);
+        altConfOut = Math.max(altConfOut, pass3.confidence);
+      }
+    }
+
+    let pcnText = '';
+    if (!hasExpectedIdNumber(combinedText)) {
+      setScanStatusMessage('Reading ID number closely...');
+      const numberCrop = idType === 'drivers_license'
+        ? (isPortrait ? { left: 0.03, top: 0.42, width: 0.94, height: 0.46 } : { left: 0.14, top: 0.44, width: 0.84, height: 0.44 })
+        : (isPortrait ? { left: 0.04, top: 0.34, width: 0.92, height: 0.36 } : { left: 0.01, top: 0.11, width: 0.66, height: 0.29 });
+
+      const cropVariants = [
+        { cropArea: numberCrop, contrastStretch: true, maxDim: 1400 },
+        { cropArea: numberCrop, contrastStretch: false, maxDim: 1400 },
+        { cropArea: numberCrop, channel: 'red', contrastStretch: true, maxDim: 1400 },
+      ];
+      for (const variant of cropVariants) {
+        const cropCanvas = buildOcrCanvasFromImage(img, variant);
+        const cropRes = await runPass(cropCanvas, '6', false);
+        if (cropRes.text) {
+          pcnText = pcnText ? `${pcnText}\n${cropRes.text}` : cropRes.text;
+          combinedText += `\n${cropRes.text}`;
+          if (hasExpectedIdNumber(combinedText)) break;
+        }
+      }
+    }
+
+    const addressReads = [];
+    const hasAddressHint = /(?:TIRAHAN|ADDRESS|BRGY\.?|BARANGAY|CITY\s*,|MUNICIPALITY)/i.test(combinedText) && combinedText.length >= 65;
+    if (idType === 'philsys_id' && (!hasExplicitFullDate(combinedText) || !hasAddressHint)) {
+      setScanStatusMessage('Reading birth date and address...');
+      const lowerArea = { left: 0.02, top: 0.56, width: 0.95, height: 0.40 };
+      for (const variant of [
+        { cropArea: lowerArea, channel: 'green', maxDim: 1450 },
+        { cropArea: lowerArea, channel: null, contrastStretch: true, maxDim: 1450 },
+      ]) {
+        const addrCanvas = buildOcrCanvasFromImage(img, variant);
+        const addrRes = await runPass(addrCanvas, '6', true);
+        if (addrRes.text) {
+          addressReads.push({ text: addrRes.text, tsv: addrRes.tsv, confidence: addrRes.confidence });
+          combinedText += `\n${addrRes.text}`;
+        }
+      }
+    } else if (idType === 'drivers_license' && (!hasExplicitFullDate(combinedText) || !hasNameCue(combinedText))) {
+      setScanStatusMessage('Reading license details closely...');
+      const dlArea = { left: 0.14, top: 0.20, width: 0.84, height: 0.62 };
+      const dlCanvas = buildOcrCanvasFromImage(img, { cropArea: dlArea, contrastStretch: true, maxDim: 1450 });
+      const dlRes = await runPass(dlCanvas, '6', false);
+      if (dlRes.text) {
+        extraTexts.push(dlRes.text);
+        combinedText += `\n${dlRes.text}`;
+      }
+    }
+
+    scheduleBrowserOcrIdleTermination();
+    return {
+      primaryText: pass1.text,
+      primaryTsv: pass1.tsv,
+      confidence: pass1.confidence,
+      altText: altTextOut,
+      altTsv: altTsvOut,
+      altConfidence: altConfOut,
+      pcnText,
+      extraTexts,
+      addressText: addressReads[0]?.text || '',
+      addressReads,
+    };
+  }
+
   async function submitIdUploadForScanning() {
     if (!selectedIdFile || !consentChecked) return;
     hasInProgressAttempt = true;
@@ -1112,11 +1496,14 @@
     try {
       const sendImage = async (file) => {
         const uploadBlob = await prepareIdUploadBlob(file);
+        const clientOcr = await extractBrowserIdOcr(uploadBlob, selectedIdType);
+        setScanStatusMessage('Verifying and encrypting ID...');
         const formData = new FormData();
         formData.append('idType', selectedIdType);
         formData.append('consent', 'true');
         formData.append('idImage', uploadBlob, file.name || 'id.jpg');
-        const response = await apiUpload('/identity-verification/id/upload', formData, { timeoutMs: 90000 });
+        formData.append('clientOcr', JSON.stringify(clientOcr));
+        const response = await apiUpload('/identity-verification/id/upload', formData, { timeoutMs: 45000 });
         if (!response || !response.success) {
           throw new Error(response?.message || 'Failed to scan ID.');
         }

@@ -353,6 +353,26 @@ async function buildMockIdCard({ header, lines, faceBuffer = null }) {
       ],
       faceBuffer: poseCloser,
     });
+    const tessScriptRes = await fetch(`${baseUrl}/api/identity-verification/vendor/tesseract/tesseract.min.js`);
+    const tessWorkerRes = await fetch(`${baseUrl}/api/identity-verification/vendor/tesseract/worker.min.js`);
+    const tessLangRes = await fetch(`${baseUrl}/api/identity-verification/vendor/tesseract/eng.traineddata`);
+    test('Self-hosted browser OCR vendor assets respond cleanly (200)', tessScriptRes.status === 200 && tessWorkerRes.status === 200 && tessLangRes.status === 200);
+
+    const browserOcrUploadRes = await reqForm('POST', '/api/identity-verification/id/upload', {
+      token: juanToken,
+      fields: {
+        idType: 'philsys_id',
+        consent: 'true',
+        clientOcr: JSON.stringify({
+          primaryText: 'PHILIPPINE IDENTIFICATION CARD\nAPELYIDO: DELA CRUZ\nMGA PANGALAN: JUAN\nGITNANG APELYIDO: SANTOS\nPETSA NG KAPANGANAKAN: OCTOBER 14, 2002\nTIRAHAN: BRGY. MATAAS NA LUPA, LIPA CITY\nPCN: 1234-5678-9012-3456',
+          confidence: 91.5,
+        }),
+      },
+      fileField: 'idImage',
+      fileBuf: validPhilIdImg,
+    });
+    test('Browser-supplied clientOcr skips server Tesseract & extracts/matches cleanly (200)', browserOcrUploadRes.status === 200 && browserOcrUploadRes.body.data.nameMatched === true && browserOcrUploadRes.body.data.maskedIdNumber === '****-****-****-3456');
+
     const philUploadRes = await reqForm('POST', '/api/identity-verification/id/upload', {
       token: juanToken,
       fields: { idType: 'philsys_id', consent: 'true' },
@@ -569,6 +589,7 @@ async function buildMockIdCard({ header, lines, faceBuffer = null }) {
       await pool.query(`DELETE FROM users WHERE id IN (${ph})`, tempUserIds).catch(() => {});
     }
     if (server) {
+      if (typeof server.closeAllConnections === 'function') server.closeAllConnections();
       await new Promise((resolve) => server.close(resolve));
     }
     await pool.end().catch(() => {});

@@ -156,6 +156,7 @@ async function uploadAndScanId(req, res) {
       fileBuffer: req.file.buffer,
       mimeType: req.file.mimetype,
       consent,
+      clientOcr: req.body?.clientOcr,
     });
 
     res.json({

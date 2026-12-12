@@ -881,6 +881,76 @@ function compareAccountNames(accountName, extractedName, minScore = NAME_MIN_SCO
   };
 }
 
+/**
+ * Normalize OCR output captured by the user's browser into the exact shape consumed by ID adapters.
+ */
+function normalizeClientOcrPayload(rawClientOcr) {
+  if (!rawClientOcr) return null;
+  let payload = rawClientOcr;
+  if (typeof payload === 'string') {
+    if (!payload.trim() || payload.length > 600_000) return null;
+    try {
+      payload = JSON.parse(payload);
+    } catch {
+      return null;
+    }
+  }
+  if (!payload || typeof payload !== 'object') return null;
+
+  const clip = (val, maxLen = 40_000) => String(val || '').slice(0, maxLen).trim();
+  const primaryText = clip(payload.primaryText, 25_000);
+  const primaryTsv = clip(payload.primaryTsv, 180_000);
+  const primaryLines = buildCleanLinesFromTsv(primaryTsv, primaryText);
+  const primaryCleanText = primaryLines.join('\n');
+
+  const altText = clip(payload.altText, 25_000);
+  const altTsv = clip(payload.altTsv, 180_000);
+  const altLines = altText || altTsv ? buildCleanLinesFromTsv(altTsv, altText) : [];
+  const altCleanText = altLines.join('\n');
+
+  const pcnText = clip(payload.pcnText, 8_000);
+  const extraParts = Array.isArray(payload.extraTexts)
+    ? payload.extraTexts.slice(0, 6).map((t) => clip(t, 12_000)).filter(Boolean)
+    : [];
+
+  const rawAddressReads = Array.isArray(payload.addressReads) ? payload.addressReads.slice(0, 4) : [];
+  const addressReads = rawAddressReads
+    .map((entry) => {
+      if (!entry || typeof entry !== 'object') return null;
+      const rawTxt = clip(entry.text, 8_000);
+      const tsv = clip(entry.tsv, 60_000);
+      const parsed = buildCleanLinesFromTsv(tsv, rawTxt, { includeConfidence: true });
+      const text = parsed.lines.join('\n');
+      if (!text) return null;
+      return { text, confidence: parsed.confidence || Number(entry.confidence || 0) };
+    })
+    .filter(Boolean);
+  const addressText = addressReads[0]?.text || clip(payload.addressText, 8_000);
+
+  const combinedParts = [primaryCleanText, altCleanText, pcnText, ...extraParts].filter(Boolean);
+  const combined = combinedParts.join('\n');
+  const rawCombined = [primaryText, altText, pcnText, ...extraParts].filter(Boolean).join('\n');
+  const pLen = combined.replace(/[^A-Za-z0-9]/g, '').length;
+  const dLen = altCleanText.replace(/[^A-Za-z0-9]/g, '').length;
+
+  return {
+    text: combined,
+    rawText: rawCombined || combined,
+    lines: toCleanLines(combined),
+    primaryText: primaryCleanText,
+    primaryLines,
+    confidence: Math.round(Math.max(0, Math.min(100, Number(payload.confidence || 0))) * 100) / 100,
+    altText: altCleanText,
+    altLines,
+    altConfidence: Math.round(Math.max(0, Math.min(100, Number(payload.altConfidence || 0))) * 100) / 100,
+    charCount: Math.max(pLen, dLen),
+    pcnText,
+    addressText,
+    addressReads,
+    ocrSource: 'browser',
+  };
+}
+
 module.exports = {
   assessImageReadability,
   runTesseractOcr,
@@ -889,5 +959,6 @@ module.exports = {
   parseFlexibleDate,
   compareAccountNames,
   normalizePersonName,
+  normalizeClientOcrPayload,
 };
 

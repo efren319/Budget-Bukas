@@ -27,6 +27,7 @@ const {
   warmOcrWorker,
   detectUnsupportedDocument,
   compareAccountNames,
+  normalizeClientOcrPayload,
 } = require('../adapters/sharedOcrParser');
 const { getAdapter } = require('../adapters/idAdapterRegistry');
 const {
@@ -294,7 +295,7 @@ async function getVerifiedBadgesMap() {
 /**
  * Step 1–2: Validate consent and image readability, extract ID fields, and match the account name.
  */
-async function processIdUpload({ userId, accountName, idType, fileBuffer, mimeType, consent }) {
+async function processIdUpload({ userId, accountName, idType, fileBuffer, mimeType, consent, clientOcr = null }) {
   await ensureIdentityVerificationSchema();
 
   if (!consent) {
@@ -326,7 +327,19 @@ async function processIdUpload({ userId, accountName, idType, fileBuffer, mimeTy
     throw err;
   }
 
-  const ocrResultData = await runTesseractOcr(fileBuffer, { adapter, accountName });
+  const hasClientOcr = Boolean(
+    clientOcr &&
+    (typeof clientOcr === 'object' || (typeof clientOcr === 'string' && clientOcr.trim().length > 0))
+  );
+  let ocrResultData = hasClientOcr ? normalizeClientOcrPayload(clientOcr) : null;
+  if (hasClientOcr && !ocrResultData) {
+    const err = new Error('Invalid browser OCR payload. Please try scanning the ID again.');
+    err.status = 400;
+    throw err;
+  }
+  if (!ocrResultData) {
+    ocrResultData = await runTesseractOcr(fileBuffer, { adapter, accountName });
+  }
   if (ocrResultData.charCount < 12) {
     const err = new Error(
       'Could not read sufficient text from the uploaded ID image. Please ensure the front of the ID is clear, flat, and well-lit.'

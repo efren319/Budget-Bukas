@@ -13,6 +13,9 @@ const router = express.Router();
 const FACE_API_DIST = path.resolve(__dirname, '../../../../node_modules/@vladmandic/face-api/dist');
 const FACE_API_MODELS = path.resolve(__dirname, '../../../../node_modules/@vladmandic/face-api/model');
 const TFJS_WASM_DIST = path.resolve(__dirname, '../../../../node_modules/@tensorflow/tfjs-backend-wasm/dist');
+const TESSERACT_DIST = path.resolve(__dirname, '../../../../node_modules/tesseract.js/dist');
+const TESSERACT_CORE_DIST = path.resolve(__dirname, '../../../../node_modules/tesseract.js-core');
+const BACKEND_ROOT = path.resolve(__dirname, '../../../../');
 
 const ALLOWED_BROWSER_MODELS = new Set([
   'tiny_face_detector_model-weights_manifest.json',
@@ -27,6 +30,27 @@ const ALLOWED_WASM_FILES = new Set([
   'tfjs-backend-wasm-threaded-simd.wasm',
 ]);
 
+const ALLOWED_TESSERACT_CORE_FILES = new Set([
+  'tesseract-core-lstm.js',
+  'tesseract-core-lstm.wasm',
+  'tesseract-core-lstm.wasm.js',
+  'tesseract-core-relaxedsimd-lstm.js',
+  'tesseract-core-relaxedsimd-lstm.wasm',
+  'tesseract-core-relaxedsimd-lstm.wasm.js',
+  'tesseract-core-simd-lstm.js',
+  'tesseract-core-simd-lstm.wasm',
+  'tesseract-core-simd-lstm.wasm.js',
+  'tesseract-core-relaxedsimd.js',
+  'tesseract-core-relaxedsimd.wasm',
+  'tesseract-core-relaxedsimd.wasm.js',
+  'tesseract-core-simd.js',
+  'tesseract-core-simd.wasm',
+  'tesseract-core-simd.wasm.js',
+  'tesseract-core.js',
+  'tesseract-core.wasm',
+  'tesseract-core.wasm.js',
+]);
+
 // Config endpoint stays accessible to check whether module is enabled
 router.get('/config', controller.getConfig);
 
@@ -37,6 +61,36 @@ router.use(controller.requireModuleEnabled);
 router.get('/vendor/face-api.js', (req, res) => {
   res.setHeader('Cache-Control', 'public, max-age=86400');
   res.sendFile(path.join(FACE_API_DIST, 'face-api.js'));
+});
+
+// Self-hosted browser Tesseract OCR assets so ID scanning runs in the browser instead of server CPU
+router.get('/vendor/tesseract/tesseract.min.js', (req, res) => {
+  res.setHeader('Cache-Control', 'public, max-age=86400');
+  res.sendFile(path.join(TESSERACT_DIST, 'tesseract.min.js'));
+});
+
+router.get('/vendor/tesseract/worker.min.js', (req, res) => {
+  res.setHeader('Cache-Control', 'public, max-age=86400');
+  res.sendFile(path.join(TESSERACT_DIST, 'worker.min.js'));
+});
+
+router.get('/vendor/tesseract/eng.traineddata', (req, res) => {
+  res.setHeader('Cache-Control', 'public, max-age=86400');
+  res.sendFile(path.join(BACKEND_ROOT, 'eng.traineddata'));
+});
+
+router.get('/vendor/tesseract/:file', (req, res) => {
+  const file = String(req.params.file || '');
+  if (!ALLOWED_TESSERACT_CORE_FILES.has(file)) {
+    return res.status(404).json({ success: false, message: 'OCR asset not found.' });
+  }
+  if (file.endsWith('.wasm')) {
+    res.setHeader('Content-Type', 'application/wasm');
+  } else {
+    res.setHeader('Content-Type', 'application/javascript');
+  }
+  res.setHeader('Cache-Control', 'public, max-age=86400');
+  return res.sendFile(path.join(TESSERACT_CORE_DIST, file));
 });
 
 router.get('/vendor/:wasmFile', (req, res, next) => {
