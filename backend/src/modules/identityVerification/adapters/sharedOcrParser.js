@@ -20,9 +20,9 @@ const OCR_CACHE_DIR = os.tmpdir();
 // Resized OCR buffers should not inherit unreliable phone-photo DPI metadata.
 const OCR_DPI = '300';
 const OCR_WORKER_IDLE_MS = 35_000;
-const OCR_INIT_TIMEOUT_MS = 25_000;
-const OCR_PASS_TIMEOUT_MS = 20_000;
-const OCR_TOTAL_BUDGET_MS = 45_000;
+const OCR_INIT_TIMEOUT_MS = 35_000;
+const OCR_PASS_TIMEOUT_MS = 45_000;
+const OCR_TOTAL_BUDGET_MS = 80_000;
 let ocrWorkerPromise = null;
 let ocrIdleTimer = null;
 let ocrQueue = Promise.resolve();
