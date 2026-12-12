@@ -1223,10 +1223,75 @@
     }
   }
 
-  function applyHistogramStretchAndSharpen(gray, width, height, { contrastStretch = false } = {}) {
+  function applyLocalClahe(gray, width, height, tilesX = 8, tilesY = 8, clipFactor = 3.0) {
+    const numTiles = tilesX * tilesY;
+    const luts = new Array(numTiles);
+    for (let ty = 0; ty < tilesY; ty += 1) {
+      const y0 = Math.floor((ty * height) / tilesY);
+      const y1 = Math.floor(((ty + 1) * height) / tilesY);
+      for (let tx = 0; tx < tilesX; tx += 1) {
+        const x0 = Math.floor((tx * width) / tilesX);
+        const x1 = Math.floor(((tx + 1) * width) / tilesX);
+        const tileHist = new Uint32Array(256);
+        let tilePixels = 0;
+        for (let y = y0; y < y1; y += 1) {
+          const row = y * width;
+          for (let x = x0; x < x1; x += 1) {
+            tileHist[gray[row + x]] += 1;
+            tilePixels += 1;
+          }
+        }
+        const clipLimit = Math.max(1, Math.round((tilePixels / 256) * clipFactor));
+        let excess = 0;
+        for (let i = 0; i < 256; i += 1) {
+          if (tileHist[i] > clipLimit) {
+            excess += tileHist[i] - clipLimit;
+            tileHist[i] = clipLimit;
+          }
+        }
+        const redist = Math.floor(excess / 256);
+        for (let i = 0; i < 256; i += 1) tileHist[i] += redist;
+        const lut = new Uint8ClampedArray(256);
+        let cdf = 0;
+        const denom = Math.max(1, tilePixels - tileHist[0]);
+        for (let i = 0; i < 256; i += 1) {
+          cdf += tileHist[i];
+          lut[i] = Math.max(0, Math.min(255, Math.round(((cdf - tileHist[0]) * 255) / denom)));
+        }
+        luts[ty * tilesX + tx] = lut;
+      }
+    }
+
+    const out = new Uint8ClampedArray(width * height);
+    const tileW = width / tilesX;
+    const tileH = height / tilesY;
+    for (let y = 0; y < height; y += 1) {
+      const fy = (y + 0.5) / tileH - 0.5;
+      const ty0 = Math.max(0, Math.min(tilesY - 1, Math.floor(fy)));
+      const ty1 = Math.max(0, Math.min(tilesY - 1, ty0 + 1));
+      const wy = Math.max(0, Math.min(1, fy - ty0));
+      const row = y * width;
+      for (let x = 0; x < width; x += 1) {
+        const fx = (x + 0.5) / tileW - 0.5;
+        const tx0 = Math.max(0, Math.min(tilesX - 1, Math.floor(fx)));
+        const tx1 = Math.max(0, Math.min(tilesX - 1, tx0 + 1));
+        const wx = Math.max(0, Math.min(1, fx - tx0));
+        const val = gray[row + x];
+        const a = luts[ty0 * tilesX + tx0][val];
+        const b = luts[ty0 * tilesX + tx1][val];
+        const c = luts[ty1 * tilesX + tx0][val];
+        const d = luts[ty1 * tilesX + tx1][val];
+        out[row + x] = Math.round((a * (1 - wx) + b * wx) * (1 - wy) + (c * (1 - wx) + d * wx) * wy);
+      }
+    }
+    return out;
+  }
+
+  function applyHistogramStretchAndSharpen(gray, width, height, { contrastStretch = false, clahe = false } = {}) {
+    const work = clahe ? applyLocalClahe(gray, width, height, 8, 8, contrastStretch ? 3.5 : 2.5) : gray;
     const total = width * height;
     const hist = new Uint32Array(256);
-    for (let i = 0; i < total; i += 1) hist[gray[i]] += 1;
+    for (let i = 0; i < total; i += 1) hist[work[i]] += 1;
 
     const lowTarget = Math.floor(total * 0.01);
     const highTarget = Math.ceil(total * 0.99);
@@ -1244,29 +1309,16 @@
     }
     const span = Math.max(12, hi - lo);
     for (let i = 0; i < total; i += 1) {
-      let norm = ((gray[i] - lo) * 255) / span;
+      let norm = ((work[i] - lo) * 255) / span;
       if (contrastStretch) {
-        norm = norm * 1.45 - 55;
+        norm = norm * 1.25 - 30;
       }
-      gray[i] = Math.max(0, Math.min(255, Math.round(norm)));
+      work[i] = Math.max(0, Math.min(255, Math.round(norm)));
     }
-
-    // Mild unsharp pass to keep crisp character strokes for Tesseract
-    const sharpened = new Uint8ClampedArray(total);
-    sharpened.set(gray);
-    const k = contrastStretch ? 0.45 : 0.28;
-    for (let y = 1; y < height - 1; y += 1) {
-      const row = y * width;
-      for (let x = 1; x < width - 1; x += 1) {
-        const idx = row + x;
-        const avg = (gray[idx - 1] + gray[idx + 1] + gray[idx - width] + gray[idx + width]) * 0.25;
-        sharpened[idx] = Math.max(0, Math.min(255, Math.round(gray[idx] + k * (gray[idx] - avg))));
-      }
-    }
-    return sharpened;
+    return work;
   }
 
-  function buildOcrCanvasFromImage(img, { cropArea = null, channel = null, contrastStretch = false, maxDim = 1350 } = {}) {
+  function buildOcrCanvasFromImage(img, { cropArea = null, channel = null, contrastStretch = false, clahe = false, maxDim = 1350 } = {}) {
     const natW = img.naturalWidth || 1;
     const natH = img.naturalHeight || 1;
     const sx = cropArea ? Math.max(0, Math.round(natW * cropArea.left)) : 0;
@@ -1276,7 +1328,7 @@
 
     const scale = cropArea
       ? Math.min(3.5, maxDim / Math.max(sw, sh))
-      : Math.min(2.2, maxDim / Math.max(sw, sh));
+      : Math.min(1.5, maxDim / Math.max(sw, sh));
     const dstW = Math.max(1, Math.round(sw * scale));
     const dstH = Math.max(1, Math.round(sh * scale));
 
@@ -1299,7 +1351,7 @@
       else gray[i] = Math.round(0.299 * px[p] + 0.587 * px[p + 1] + 0.114 * px[p + 2]);
     }
 
-    const processed = applyHistogramStretchAndSharpen(gray, dstW, dstH, { contrastStretch });
+    const processed = applyHistogramStretchAndSharpen(gray, dstW, dstH, { contrastStretch, clahe });
     for (let i = 0, p = 0; i < total; i += 1, p += 4) {
       const v = processed[i];
       px[p] = v;
@@ -1444,8 +1496,8 @@
     const extraTexts = [];
 
     if (!hasExplicitFullDate(combinedText) || !hasNameCue(combinedText) || !hasExpectedIdNumber(combinedText)) {
-      const stretchCanvas = buildOcrCanvasFromImage(img, { contrastStretch: true, maxDim: 1450 });
-      const pass3 = await runPass(stretchCanvas, '3', true);
+      const claheCanvas = buildOcrCanvasFromImage(img, { clahe: true, contrastStretch: false, maxDim: 1450 });
+      const pass3 = await runPass(claheCanvas, '3', true);
       if (pass3.text) {
         combinedText += `\n${pass3.text}`;
         // Never concatenate two raw TSV dumps together (overlapping block/line IDs interleave unrelated words)
@@ -1470,9 +1522,9 @@
         : (isPortrait ? { left: 0.04, top: 0.34, width: 0.92, height: 0.36 } : { left: 0.01, top: 0.11, width: 0.66, height: 0.29 });
 
       const cropVariants = [
-        { cropArea: numberCrop, contrastStretch: true, maxDim: 1400 },
+        { cropArea: numberCrop, clahe: true, contrastStretch: true, maxDim: 1400 },
         { cropArea: numberCrop, contrastStretch: false, maxDim: 1400 },
-        { cropArea: numberCrop, channel: 'red', contrastStretch: true, maxDim: 1400 },
+        { cropArea: numberCrop, channel: 'red', clahe: true, contrastStretch: true, maxDim: 1400 },
       ];
       for (const variant of cropVariants) {
         const cropCanvas = buildOcrCanvasFromImage(img, variant);
@@ -1490,10 +1542,10 @@
     const hasAddressHint = /(?:TIRAHAN|ADDRESS|BRGY\.?|BARANGAY|CITY\s*,|MUNICIPALITY)/i.test(combinedText) && combinedText.length >= 65 && !hasTruncatedCityOf;
     if (idType === 'philsys_id' && (!hasExplicitFullDate(combinedText) || !hasAddressHint || hasTruncatedCityOf)) {
       setScanStatusMessage('Reading birth date and address...');
-      const lowerArea = { left: 0.02, top: 0.58, width: 0.96, height: 0.42 };
+      const lowerArea = { left: 0.02, top: 0.60, width: 0.96, height: 0.40 };
       for (const variant of [
-        { cropArea: lowerArea, channel: 'green', maxDim: 1500 },
-        { cropArea: lowerArea, channel: null, contrastStretch: true, maxDim: 1500 },
+        { cropArea: lowerArea, channel: null, maxDim: 1500 },
+        { cropArea: lowerArea, channel: 'green', clahe: true, maxDim: 1500 },
       ]) {
         const addrCanvas = buildOcrCanvasFromImage(img, variant);
         const addrRes = await runPass(addrCanvas, '6', true);
