@@ -29,6 +29,10 @@ const {
   compareAccountNames,
   normalizeClientOcrPayload,
 } = require('../adapters/sharedOcrParser');
+const {
+  isGeminiVisionConfigured,
+  extractIdWithGeminiVision,
+} = require('../adapters/geminiVisionIdExtractor');
 const { getAdapter } = require('../adapters/idAdapterRegistry');
 const {
   inspectLiveFrame,
@@ -337,31 +341,70 @@ async function processIdUpload({ userId, accountName, idType, fileBuffer, mimeTy
     err.status = 400;
     throw err;
   }
-  if (!ocrResultData) {
-    ocrResultData = await runTesseractOcr(fileBuffer, { adapter, accountName });
-  }
-  if (ocrResultData.charCount < 12) {
-    const err = new Error(
-      'Could not read sufficient text from the uploaded ID image. Please ensure the front of the ID is clear, flat, and well-lit.'
-    );
-    err.status = 422;
-    throw err;
+
+  let parsed = null;
+  if (!ocrResultData && isGeminiVisionConfigured()) {
+    const visionResult = await extractIdWithGeminiVision(fileBuffer, adapter.idType);
+    if (visionResult && visionResult.parsed) {
+      if (visionResult.parsed.unsupportedLabel) {
+        const err = new Error(
+          `Unsupported ID detected (${visionResult.parsed.unsupportedLabel}). Currently, only Philippine National ID (PhilSys ID) and Philippine Driver's License are supported.`
+        );
+        err.status = 422;
+        throw err;
+      }
+      if (visionResult.parsed.unreadable) {
+        const err = new Error(
+          'Could not read sufficient text from the uploaded ID image. Please ensure the front of the ID is clear, flat, and well-lit.'
+        );
+        err.status = 422;
+        throw err;
+      }
+      if (!visionResult.parsed.ok) {
+        const err = new Error(visionResult.parsed.message);
+        err.status = 422;
+        throw err;
+      }
+      parsed = visionResult.parsed;
+      ocrResultData = {
+        confidence: visionResult.confidence,
+        charCount: visionResult.charCount,
+        ocrSource: 'gemini-vision',
+      };
+    } else if (process.env.NODE_ENV === 'production' || process.env.RENDER) {
+      const err = new Error('ID scanner service is temporarily busy. Switching to backup scanner...');
+      err.status = 503;
+      throw err;
+    }
   }
 
-  const unsupportedDoc = detectUnsupportedDocument(ocrResultData.text);
-  if (unsupportedDoc) {
-    const err = new Error(
-      `Unsupported ID detected (${unsupportedDoc}). Currently, only Philippine National ID (PhilSys ID) and Philippine Driver's License are supported.`
-    );
-    err.status = 422;
-    throw err;
-  }
+  if (!parsed) {
+    if (!ocrResultData) {
+      ocrResultData = await runTesseractOcr(fileBuffer, { adapter, accountName });
+    }
+    if (ocrResultData.charCount < 12) {
+      const err = new Error(
+        'Could not read sufficient text from the uploaded ID image. Please ensure the front of the ID is clear, flat, and well-lit.'
+      );
+      err.status = 422;
+      throw err;
+    }
 
-  const parsed = adapter.parse(ocrResultData);
-  if (!parsed.ok) {
-    const err = new Error(parsed.message);
-    err.status = 422;
-    throw err;
+    const unsupportedDoc = detectUnsupportedDocument(ocrResultData.text);
+    if (unsupportedDoc) {
+      const err = new Error(
+        `Unsupported ID detected (${unsupportedDoc}). Currently, only Philippine National ID (PhilSys ID) and Philippine Driver's License are supported.`
+      );
+      err.status = 422;
+      throw err;
+    }
+
+    parsed = adapter.parse(ocrResultData);
+    if (!parsed.ok) {
+      const err = new Error(parsed.message);
+      err.status = 422;
+      throw err;
+    }
   }
   const extracted = parsed.extracted || {};
 

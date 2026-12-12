@@ -434,8 +434,10 @@
 
     document.getElementById('iv-wizard-modal')?.classList.add('active');
     renderWizardStep();
-    // Preload browser OCR and face guidance assets during Step 1 for fast scanning and camera startup
-    loadBrowserOcrScript().catch(() => {});
+    // Preload browser OCR only when backend Vision API is disabled; always preload face guidance
+    if (!config.serverVisionOcr) {
+      loadBrowserOcrScript().catch(() => {});
+    }
     loadBrowserFaceGuidance().catch(() => {});
   }
 
@@ -1590,20 +1592,30 @@
     renderWizardStep();
 
     try {
-      const sendImage = async (file) => {
+      const sendImage = async (file, forceBrowserOcr = false) => {
         const uploadBlob = await prepareIdUploadBlob(file);
-        const clientOcr = await extractBrowserIdOcr(uploadBlob, selectedIdType);
-        setScanStatusMessage('Verifying and encrypting ID...');
+        const useBrowserOcr = forceBrowserOcr || !config.serverVisionOcr;
         const formData = new FormData();
         formData.append('idType', selectedIdType);
         formData.append('consent', 'true');
         formData.append('idImage', uploadBlob, file.name || 'id.jpg');
-        formData.append('clientOcr', JSON.stringify(clientOcr));
-        const response = await apiUpload('/identity-verification/id/upload', formData, { timeoutMs: 45000 });
-        if (!response || !response.success) {
-          throw new Error(response?.message || 'Failed to scan ID.');
+        if (useBrowserOcr) {
+          const clientOcr = await extractBrowserIdOcr(uploadBlob, selectedIdType);
+          formData.append('clientOcr', JSON.stringify(clientOcr));
         }
-        return response;
+        setScanStatusMessage('Reading and verifying ID details...');
+        try {
+          const response = await apiUpload('/identity-verification/id/upload', formData, { timeoutMs: 45000 });
+          if (!response || !response.success) {
+            throw new Error(response?.message || 'Failed to scan ID.');
+          }
+          return response;
+        } catch (err) {
+          if (!useBrowserOcr && /temporarily busy|backup scanner/i.test(err?.message || '')) {
+            return sendImage(file, true);
+          }
+          throw err;
+        }
       };
       let res;
       let usedOriginalImage = false;

@@ -16,6 +16,7 @@ const {
   PRIVACY_NOTICE,
 } = require('../config/identityConfig');
 const service = require('../services/identityVerificationService');
+const { isGeminiVisionConfigured } = require('../adapters/geminiVisionIdExtractor');
 
 function createUploadMiddleware(maxBytes) {
   return multer({
@@ -102,6 +103,7 @@ function getConfig(req, res) {
   return res.json({
     success: true,
     enabled: true,
+    serverVisionOcr: isGeminiVisionConfigured(),
     supportedIds: SUPPORTED_IDS,
     maxIdFileBytes: MAX_ID_FILE_BYTES,
     faceThresholdSimilarity: FACE_MATCH_THRESHOLD,
