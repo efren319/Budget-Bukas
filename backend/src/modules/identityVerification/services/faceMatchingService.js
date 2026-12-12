@@ -19,8 +19,10 @@ const SFACE_MODEL_PATH = path.join(BACKEND_ROOT, 'models/face_recognition_sface_
 const PYTHON_PATH = process.env.IDENTITY_FACE_PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
 
 let inspectInitPromise = null;
+let recognitionInitPromise = null;
 let faceapi = null;
 let tf = null;
+let sfaceWorkerAvailable = String(process.env.IDENTITY_FACE_ENGINE || '').trim().toLowerCase() === 'face-api' ? false : null;
 
 async function ensureInspectModelsLoaded() {
   if (inspectInitPromise) return inspectInitPromise;
@@ -43,6 +45,19 @@ async function ensureInspectModelsLoaded() {
   return inspectInitPromise;
 }
 
+async function ensureRecognitionModelsLoaded() {
+  await ensureInspectModelsLoaded();
+  if (recognitionInitPromise) return recognitionInitPromise;
+  recognitionInitPromise = Promise.all([
+    faceapi.nets.faceLandmark68Net.loadFromDisk(MODEL_DIR),
+    faceapi.nets.faceRecognitionNet.loadFromDisk(MODEL_DIR),
+  ]).catch((err) => {
+    recognitionInitPromise = null;
+    throw err;
+  });
+  return recognitionInitPromise;
+}
+
 function createFacePairInput(idImageBuffer, liveImageBuffer) {
   // Two 32-bit lengths let one Python process receive and compare both images.
   const header = Buffer.allocUnsafe(8);
@@ -54,22 +69,31 @@ function createFacePairInput(idImageBuffer, liveImageBuffer) {
 function compareWithSFaceWorker(imagePairBuffer) {
   return new Promise((resolve, reject) => {
     if (!fs.existsSync(FACE_WORKER_PATH) || !fs.existsSync(YUNET_MODEL_PATH) || !fs.existsSync(SFACE_MODEL_PATH)) {
-      reject(new Error('YuNet/SFace model files are missing from backend/models.'));
+      const err = new Error('YuNet/SFace model files are missing from backend/models.');
+      err.workerUnavailable = true;
+      reject(err);
       return;
     }
 
     const worker = spawn(PYTHON_PATH, [FACE_WORKER_PATH, YUNET_MODEL_PATH, SFACE_MODEL_PATH], {
       windowsHide: true,
-      stdio: ['pipe', 'pipe', 'ignore'],
+      stdio: ['pipe', 'pipe', 'pipe'],
     });
     let output = '';
+    let stderrOutput = '';
     const timeout = setTimeout(() => worker.kill(), 30_000);
 
     worker.stdout.setEncoding('utf8');
+    worker.stderr.setEncoding('utf8');
     worker.stdout.on('data', (chunk) => { output += chunk; });
+    worker.stderr.on('data', (chunk) => {
+      if (stderrOutput.length < 600) stderrOutput += chunk;
+    });
     worker.on('error', () => {
       clearTimeout(timeout);
-      reject(new Error('SFace could not start. Install OpenCV with `python -m pip install -r backend/requirements-face.txt`.'));
+      const err = new Error('SFace worker executable unavailable.');
+      err.workerUnavailable = true;
+      reject(err);
     });
     worker.on('close', (code) => {
       clearTimeout(timeout);
@@ -78,11 +102,15 @@ function compareWithSFaceWorker(imagePairBuffer) {
       try {
         result = JSON.parse(responseLine || '');
       } catch {
-        reject(new Error('SFace could not process the image.'));
+        const err = new Error(`SFace could not process the image.${stderrOutput ? ` (${stderrOutput.trim().slice(0, 180)})` : ''}`);
+        if (code !== 0) err.workerUnavailable = true;
+        reject(err);
         return;
       }
       if (code !== 0 && result.ok) {
-        reject(new Error('SFace could not process the image.'));
+        const err = new Error('SFace could not process the image.');
+        err.workerUnavailable = true;
+        reject(err);
         return;
       }
       resolve(result);
@@ -90,6 +118,95 @@ function compareWithSFaceWorker(imagePairBuffer) {
     worker.stdin.on('error', () => {});
     worker.stdin.end(imagePairBuffer);
   });
+}
+
+async function extractFaceApiDescriptor(imageBuffer, { isLive = false } = {}) {
+  await ensureRecognitionModelsLoaded();
+  const maxDim = isLive ? 640 : 1200;
+  const { data, info } = await sharp(imageBuffer)
+    .rotate()
+    .resize({ width: maxDim, height: maxDim, fit: 'inside', withoutEnlargement: true })
+    .removeAlpha()
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+
+  const width = info.width;
+  const height = info.height;
+  const tensor = tf.tensor3d(new Int32Array(data), [height, width, 3], 'int32');
+  try {
+    const detectorAttempts = isLive
+      ? [new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.30 })]
+      : [
+          new faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.25 }),
+          new faceapi.TinyFaceDetectorOptions({ inputSize: 512, scoreThreshold: 0.18 }),
+        ];
+
+    let dets = [];
+    for (const opts of detectorAttempts) {
+      dets = await faceapi.detectAllFaces(tensor, opts).withFaceLandmarks(false).withFaceDescriptors();
+      if (dets && dets.length > 0) break;
+    }
+
+    if (!dets || dets.length === 0) {
+      return { ok: false, reason: 'No clear face was detected. Use a brighter, closer photo and retry.' };
+    }
+    if (isLive && dets.length !== 1) {
+      return { ok: false, reason: 'Make sure only one face is visible in the camera frame.' };
+    }
+
+    const best = dets
+      .slice()
+      .sort((a, b) => (b.detection.box.width * b.detection.box.height) - (a.detection.box.width * a.detection.box.height))[0];
+
+    if (isLive) {
+      const box = best.detection.box;
+      if ((best.detection.score || 0) < 0.35) {
+        return { ok: false, reason: 'Move slightly closer so your face is clear.' };
+      }
+      const faceRatio = box.width / Math.max(1, width);
+      if (faceRatio < 0.15) {
+        return { ok: false, reason: 'Move closer so your face is clear.' };
+      }
+      if (faceRatio > 0.78) {
+        return { ok: false, reason: 'Move slightly farther away and keep your whole face visible.' };
+      }
+      const centerX = (box.x + box.width / 2) / Math.max(1, width);
+      const centerY = (box.y + box.height / 2) / Math.max(1, height);
+      if (centerX < 0.22 || centerX > 0.78 || centerY < 0.15 || centerY > 0.85) {
+        return { ok: false, reason: 'Center your whole face inside the guide.' };
+      }
+    }
+
+    return { ok: true, descriptor: best.descriptor };
+  } finally {
+    tensor.dispose();
+  }
+}
+
+async function compareWithFaceApiNode(idImageBuffer, liveImageBuffer, threshold = FACE_MATCH_THRESHOLD) {
+  const idRes = await extractFaceApiDescriptor(idImageBuffer, { isLive: false });
+  if (!idRes.ok) {
+    return { ok: false, reason: `The ID photo: ${idRes.reason}` };
+  }
+
+  const liveRes = await extractFaceApiDescriptor(liveImageBuffer, { isLive: true });
+  if (!liveRes.ok) {
+    return { ok: false, reason: `The camera capture: ${liveRes.reason}` };
+  }
+
+  let distSq = 0;
+  for (let i = 0; i < idRes.descriptor.length; i += 1) {
+    const diff = idRes.descriptor[i] - liveRes.descriptor[i];
+    distSq += diff * diff;
+  }
+  const distance = Math.sqrt(distSq);
+  // Standard ResNet-34 face-api threshold is distance <= 0.60 -> mapped similarity >= 0.40
+  const similarity = Math.max(0, Math.min(1, 1 - distance));
+  return {
+    ok: true,
+    similarity,
+    engineThreshold: Math.max(0.40, threshold),
+  };
 }
 
 function inspectRgbBufferLighting(data, pixelCount) {
@@ -111,7 +228,7 @@ function inspectRgbBufferLighting(data, pixelCount) {
 
 /**
  * Compare the straight-ahead live capture against the uploaded ID portrait.
- * Other pose captures support the guided liveness flow but are not used as alternate match attempts.
+ * Uses Python SFace when OpenCV is installed, and falls back to bundled Node TFJS WASM when unavailable (e.g. Render).
  */
 async function compareIdAndLiveFace(idImageBuffer, liveImageInput, threshold = FACE_MATCH_THRESHOLD) {
   const frontalCapture = (Array.isArray(liveImageInput) ? liveImageInput : [liveImageInput]).find(Boolean);
@@ -126,12 +243,26 @@ async function compareIdAndLiveFace(idImageBuffer, liveImageInput, threshold = F
     };
   }
 
-  const imagePair = createFacePairInput(idImageBuffer, frontalCapture);
   let result;
-  try {
-    result = await compareWithSFaceWorker(imagePair);
-  } finally {
-    imagePair.fill(0);
+  if (sfaceWorkerAvailable !== false) {
+    const imagePair = createFacePairInput(idImageBuffer, frontalCapture);
+    try {
+      result = await compareWithSFaceWorker(imagePair);
+      sfaceWorkerAvailable = true;
+    } catch (err) {
+      if (err && err.workerUnavailable) {
+        sfaceWorkerAvailable = false;
+        console.warn('[IdentityVerification] Python SFace unavailable, falling back to Node WASM face matcher:', err.message);
+      } else {
+        throw err;
+      }
+    } finally {
+      imagePair.fill(0);
+    }
+  }
+
+  if (!result) {
+    result = await compareWithFaceApiNode(idImageBuffer, frontalCapture, threshold);
   }
 
   if (!result.ok || !Number.isFinite(Number(result.similarity))) {
@@ -140,14 +271,15 @@ async function compareIdAndLiveFace(idImageBuffer, liveImageInput, threshold = F
       comparisonResult: 'rejected',
       distance: null,
       similarityScore: null,
-      thresholdUsed: threshold,
+      thresholdUsed: result.engineThreshold || threshold,
       failureReason: result.reason || 'Face comparison could not be completed. Please try again.',
     };
   }
 
+  const effectiveThreshold = result.engineThreshold || threshold;
   const rawSimilarity = Math.max(-1, Math.min(1, Number(result.similarity)));
   const similarityScore = Math.round(Math.max(0, rawSimilarity) * 10000) / 10000;
-  const matched = rawSimilarity >= threshold;
+  const matched = rawSimilarity >= effectiveThreshold;
   return {
     ok: true,
     matched,
@@ -155,10 +287,10 @@ async function compareIdAndLiveFace(idImageBuffer, liveImageInput, threshold = F
     comparisonResult: matched ? 'passed' : 'failed',
     distance: null,
     similarityScore,
-    thresholdUsed: threshold,
+    thresholdUsed: effectiveThreshold,
     failureReason: matched
       ? null
-      : `Face similarity ${(similarityScore * 100).toFixed(1)}% is below the ${(threshold * 100).toFixed(1)}% match level.`,
+      : `Face similarity ${(similarityScore * 100).toFixed(1)}% is below the ${(effectiveThreshold * 100).toFixed(1)}% match level.`,
   };
 }
 
