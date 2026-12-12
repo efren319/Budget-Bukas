@@ -78,8 +78,10 @@ function cleanOcrNameValue(raw) {
 function cleanAddressLine(raw) {
   const base = cleanFieldValue(raw);
   if (!base) return null;
-  if (/[=|[\]{}]/.test(base) && !/\d{2,}.*,/.test(base)) return null;
-  let trimmed = base
+  const edgeTrimmed = base.replace(/^[\s|[\]{}=]+|[\s|[\]{}=]+$/g, '').trim();
+  if (!edgeTrimmed) return null;
+  if (/[=|[\]{}]/.test(edgeTrimmed) && !/\d{2,}.*,/.test(edgeTrimmed)) return null;
+  let trimmed = edgeTrimmed
     .replace(/_/g, ' ')
     .replace(/([A-Za-z])\/([A-Za-z])/g, '$1 $2')
     .replace(/\s+[|:;,\-]{1,2}$/, '')
@@ -217,6 +219,9 @@ function bestAddressRead(reads) {
         )
       );
       if (oneLetterLongerThanAnotherRead) score -= 0.75;
+    }
+    if (/\b(?:CITY\s+OF|MUNICIPALITY\s+OF|OF)\s*,?\s*$/i.test(candidates[readIndex].value)) {
+      score -= 8;
     }
     return { score, tokens };
   }).sort((first, second) => second.score - first.score);
@@ -500,16 +505,34 @@ function parseLinesPass(text, lines) {
     const firstPart = cleanAddressLine(addrField.value);
     const parts = firstPart ? [firstPart] : [];
     if (addrField.index >= 0) {
-      for (let index = addrField.index + 1; index < Math.min(lines.length, addrField.index + 3); index += 1) {
-        const nextLine = cleanAddressLine(lines[index]);
-        if (!nextLine || NOISE_LINE_RE.test(nextLine) || ANY_FIELD_LABEL_RE.test(nextLine) || parseFlexibleDate(nextLine)) break;
-        if (/\b(?:GIVEN|MGA|PANGALAN|APELYIDO|MIDDLE|DATE\s+OF\s+BIRTH)\b/i.test(nextLine)) break;
-        if (!isPlausibleAddressContinuation(nextLine)) break;
+      let skippedNoise = false;
+      for (let index = addrField.index + 1; index < Math.min(lines.length, addrField.index + 4); index += 1) {
+        const rawCandidate = lines[index];
+        if (!rawCandidate || NOISE_LINE_RE.test(rawCandidate) || ANY_FIELD_LABEL_RE.test(rawCandidate) || parseFlexibleDate(rawCandidate)) break;
+        if (/\b(?:GIVEN|MGA|PANGALAN|APELYIDO|MIDDLE|DATE\s+OF\s+BIRTH|PHILIPPINE|REPUBLIKA|PILIPINAS)\b/i.test(rawCandidate)) break;
+        const nextLine = cleanAddressLine(rawCandidate);
+        const endsWithConnector = parts.length > 0 && /\b(?:CITY\s+OF|MUNICIPALITY\s+OF|BRGY\.?|BARANGAY|PUROK|,)\s*$/i.test(parts[parts.length - 1]);
+        if (!nextLine || !isPlausibleAddressContinuation(nextLine)) {
+          if (endsWithConnector && !skippedNoise) {
+            skippedNoise = true;
+            continue;
+          }
+          break;
+        }
         parts.push(nextLine);
+        if (parts.length >= 3) break;
       }
     }
     if (parts.length > 0) {
-      address = parts.join(', ').replace(/,\s*,/g, ', ').trim();
+      address = parts
+        .reduce((acc, part) => {
+          if (!acc) return part;
+          const joinWithSpace = /\b(?:CITY\s+OF|MUNICIPALITY\s+OF|OF|SA|NG|DELA?|SAN|STA\.?|BRGY\.?|BARANGAY|PUROK)\s*$/i.test(acc) || /,\s*$/.test(acc);
+          return `${acc}${joinWithSpace ? ' ' : ', '}${part}`;
+        }, '')
+        .replace(/,\s*,/g, ', ')
+        .replace(/\s+/g, ' ')
+        .trim();
     }
   }
 

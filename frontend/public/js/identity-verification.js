@@ -1016,7 +1016,7 @@
       const modal = document.createElement('div');
       modal.className = 'iv-crop-modal';
       modal.innerHTML = `<section class="iv-crop-dialog" role="dialog" aria-modal="true" aria-labelledby="iv-crop-title">
-        <header class="iv-crop-header"><span class="iv-crop-icon">⌗</span><div><h3 id="iv-crop-title">Adjust your ID</h3><p>Drag each corner handle to the ID corners. Drag elsewhere to move the image.</p></div><button type="button" class="iv-crop-close" data-crop-cancel aria-label="Cancel crop">×</button></header>
+        <header class="iv-crop-header"><span class="iv-crop-icon">⌗</span><div><h3 id="iv-crop-title">Adjust your ID</h3><p>Drag corners or double-click on the photo to move the closest corner. Drag elsewhere to pan.</p></div><button type="button" class="iv-crop-close" data-crop-cancel aria-label="Cancel crop">×</button></header>
         <div class="iv-crop-stage"><canvas aria-label="Move the four crop corners independently"></canvas></div>
         <footer class="iv-crop-actions"><button type="button" class="btn btn-secondary" data-crop-reset>Reset</button><button type="button" class="btn btn-secondary" data-crop-cancel>Cancel</button><button type="button" class="btn btn-primary" data-crop-confirm>Confirm crop →</button></footer>
       </section>`;
@@ -1043,16 +1043,51 @@
       draw();
       return await new Promise(resolve => {
         let down = null;
+        let lastTap = null;
+        const snapClosestCornerAtClientPoint = (clientX, clientY) => {
+          const r = canvas.getBoundingClientRect();
+          const map = canvas._cropMap;
+          if (!map || !cropPoints || cropPoints.length !== 4) return;
+          const imgX = Math.max(0, Math.min(image.naturalWidth, (clientX - r.left - map.ox) / cropScale));
+          const imgY = Math.max(0, Math.min(image.naturalHeight, (clientY - r.top - map.oy) / cropScale));
+          let closestIdx = 0;
+          let closestDist = Infinity;
+          cropPoints.forEach((pt, idx) => {
+            const dist = Math.hypot(pt.x - imgX, pt.y - imgY);
+            if (dist < closestDist) {
+              closestDist = dist;
+              closestIdx = idx;
+            }
+          });
+          cropPoints[closestIdx] = { x: imgX, y: imgY };
+          draw();
+        };
         const close = blob => { modal.remove(); cropImageElement = null; cropPoints = null; URL.revokeObjectURL(url); resolve(blob); };
         canvas.onpointerdown = e => {
           const r = canvas.getBoundingClientRect(), p = { x: e.clientX - r.left, y: e.clientY - r.top }, map = canvas._cropMap;
           const handles = cropPoints.map(q => ({ x: map.ox + q.x * cropScale, y: map.oy + q.y * cropScale }));
-          cropCorner = handles.findIndex(h => Math.hypot(h.x-p.x,h.y-p.y) < 24); down = { x:e.clientX, y:e.clientY, offset:{...cropOffset} }; canvas.setPointerCapture(e.pointerId);
+          cropCorner = handles.findIndex(h => Math.hypot(h.x-p.x,h.y-p.y) < 24); down = { x:e.clientX, y:e.clientY, offset:{...cropOffset}, pointerType:e.pointerType, moved:false }; canvas.setPointerCapture(e.pointerId);
         };
         canvas.onpointermove = e => { if (!down) return; const r=canvas.getBoundingClientRect(), map=canvas._cropMap;
+          if (Math.hypot(e.clientX - down.x, e.clientY - down.y) > 6) down.moved = true;
           if(cropCorner>=0){const p={x:(e.clientX-r.left-map.ox)/cropScale,y:(e.clientY-r.top-map.oy)/cropScale}; cropPoints[cropCorner]={x:Math.max(0,Math.min(image.naturalWidth,p.x)),y:Math.max(0,Math.min(image.naturalHeight,p.y))};}
           else cropOffset={x:down.offset.x+e.clientX-down.x,y:down.offset.y+e.clientY-down.y}; draw(); };
-        canvas.onpointerup = canvas.onpointercancel = () => { down=null; cropCorner=-1; };
+        canvas.onpointerup = canvas.onpointercancel = e => {
+          if (down && !down.moved && e.type === 'pointerup' && down.pointerType !== 'mouse' && cropCorner < 0) {
+            const now = Date.now();
+            if (lastTap && now - lastTap.time < 320 && Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) < 28) {
+              snapClosestCornerAtClientPoint(e.clientX, e.clientY);
+              lastTap = null;
+            } else {
+              lastTap = { time: now, x: e.clientX, y: e.clientY };
+            }
+          }
+          down=null; cropCorner=-1;
+        };
+        canvas.ondblclick = e => {
+          e.preventDefault();
+          snapClosestCornerAtClientPoint(e.clientX, e.clientY);
+        };
         modal.querySelectorAll('[data-crop-cancel]').forEach(b=>b.onclick=()=>close(null));
         modal.querySelector('[data-crop-reset]').onclick=()=>{cropPoints=[{x:0,y:0},{x:image.naturalWidth,y:0},{x:image.naturalWidth,y:image.naturalHeight},{x:0,y:image.naturalHeight}];cropOffset={x:0,y:0};draw();};
         modal.querySelector('[data-crop-confirm]').onclick=()=>{
@@ -1451,13 +1486,14 @@
     }
 
     const addressReads = [];
-    const hasAddressHint = /(?:TIRAHAN|ADDRESS|BRGY\.?|BARANGAY|CITY\s*,|MUNICIPALITY)/i.test(combinedText) && combinedText.length >= 65;
-    if (idType === 'philsys_id' && (!hasExplicitFullDate(combinedText) || !hasAddressHint)) {
+    const hasTruncatedCityOf = /\b(?:CITY\s+OF|MUNICIPALITY\s+OF)\s*$/im.test(combinedText);
+    const hasAddressHint = /(?:TIRAHAN|ADDRESS|BRGY\.?|BARANGAY|CITY\s*,|MUNICIPALITY)/i.test(combinedText) && combinedText.length >= 65 && !hasTruncatedCityOf;
+    if (idType === 'philsys_id' && (!hasExplicitFullDate(combinedText) || !hasAddressHint || hasTruncatedCityOf)) {
       setScanStatusMessage('Reading birth date and address...');
-      const lowerArea = { left: 0.02, top: 0.56, width: 0.95, height: 0.40 };
+      const lowerArea = { left: 0.02, top: 0.58, width: 0.96, height: 0.42 };
       for (const variant of [
-        { cropArea: lowerArea, channel: 'green', maxDim: 1450 },
-        { cropArea: lowerArea, channel: null, contrastStretch: true, maxDim: 1450 },
+        { cropArea: lowerArea, channel: 'green', maxDim: 1500 },
+        { cropArea: lowerArea, channel: null, contrastStretch: true, maxDim: 1500 },
       ]) {
         const addrCanvas = buildOcrCanvasFromImage(img, variant);
         const addrRes = await runPass(addrCanvas, '6', true);
