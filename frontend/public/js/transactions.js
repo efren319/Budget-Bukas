@@ -6,9 +6,7 @@ let currentEditId = null;
 let membershipPeriodManual = { sy: false, sem: false };
 
 function formatShortSchoolYear(startYear) {
-  const start = String(startYear % 100).padStart(2, '0');
-  const end = String((startYear + 1) % 100).padStart(2, '0');
-  return `${start}/${end}`;
+  return `AY ${startYear}-${startYear + 1}`;
 }
 
 function deriveAcademicPeriodFromDate(dateStr) {
@@ -27,7 +25,7 @@ function deriveAcademicPeriodFromDate(dateStr) {
   const startYear = isFirstSem ? year : year - 1;
   return {
     schoolYear: formatShortSchoolYear(startYear),
-    semester: isFirstSem ? '1st Sem' : '2nd Sem',
+    semester: isFirstSem ? 'FIRST' : 'SECOND',
     startYear,
   };
 }
@@ -45,33 +43,43 @@ function isMembershipFeeSelected() {
   return srcVal.toLowerCase() === 'membership fee';
 }
 
+function parsePeriodTag(inner) {
+  if (!inner) return null;
+  const ayFirstMatch = inner.match(/^(FIRST|SECOND|1st\s+Sem(?:ester)?|2nd\s+Sem(?:ester)?)\s+((?:AY\s*)?(?:19|20)?\d{2}\s*[/-]\s*(?:19|20)?\d{2})$/i);
+  if (ayFirstMatch) {
+    return {
+      semester: ayFirstMatch[1].trim(),
+      schoolYear: ayFirstMatch[2].replace(/\s*([/-])\s*/g, '$1').replace(/^AY\s*/i, 'AY ').trim(),
+    };
+  }
+  const syMatch = inner.match(/^((?:AY\s*)?(?:(?:19|20)?\d{2})\s*[/-]\s*(?:(?:19|20)?\d{2}))(?:\s*[,•|-]\s*(.+))?$/i);
+  if (syMatch) {
+    return {
+      schoolYear: syMatch[1].replace(/\s*([/-])\s*/g, '$1').replace(/^AY\s*/i, 'AY ').trim(),
+      semester: (syMatch[2] || '').trim(),
+    };
+  }
+  if (/^(?:FIRST|SECOND|(?:1st|2nd)(?:\s+sem(?:ester)?)?)$/i.test(inner)) {
+    return { schoolYear: '', semester: inner.trim() };
+  }
+  return null;
+}
+
 function splitMembershipDescription(rawDesc) {
   const text = typeof rawDesc === 'string' ? rawDesc.trim() : '';
   if (!text) return { base: '', schoolYear: '', semester: '' };
 
   const parenMatch = text.match(/^(.*?)\s*\(([^()]+)\)\s*$/);
   if (parenMatch) {
-    const inner = parenMatch[2].trim();
-    const syMatch = inner.match(/^((?:(?:19|20)?\d{2})\s*[/-]\s*(?:(?:19|20)?\d{2}))(?:\s*[,•|-]\s*(.+))?$/);
-    if (syMatch) {
-      return {
-        base: parenMatch[1].trim(),
-        schoolYear: syMatch[1].replace(/\s*-\s*/g, '/').replace(/\s+/g, ''),
-        semester: (syMatch[2] || '').trim(),
-      };
-    }
-    if (/^(?:1st|2nd)(?:\s+sem(?:ester)?)?$/i.test(inner)) {
-      return { base: parenMatch[1].trim(), schoolYear: '', semester: inner };
+    const parsedInner = parsePeriodTag(parenMatch[2].trim());
+    if (parsedInner) {
+      return { base: parenMatch[1].trim(), ...parsedInner };
     }
   }
 
-  const bareSy = text.match(/^((?:(?:19|20)?\d{2})\s*[/-]\s*(?:(?:19|20)?\d{2}))(?:\s*[,•|-]\s*(.+))?$/);
-  if (bareSy) {
-    return {
-      base: '',
-      schoolYear: bareSy[1].replace(/\s*-\s*/g, '/').replace(/\s+/g, ''),
-      semester: (bareSy[2] || '').trim(),
-    };
+  const bareParsed = parsePeriodTag(text);
+  if (bareParsed) {
+    return { base: '', ...bareParsed };
   }
   return { base: text, schoolYear: '', semester: '' };
 }
@@ -80,7 +88,7 @@ function composeMembershipDescription(baseDesc, schoolYear, semester) {
   const parsedBase = splitMembershipDescription(baseDesc).base;
   const sy = typeof schoolYear === 'string' ? schoolYear.trim() : '';
   const sem = typeof semester === 'string' ? semester.trim() : '';
-  const tag = [sy, sem].filter(Boolean).join(', ');
+  const tag = [sem, sy].filter(Boolean).join(' ');
   if (parsedBase && tag) return `${parsedBase} (${tag})`;
   if (parsedBase) return parsedBase;
   if (tag) return tag;
